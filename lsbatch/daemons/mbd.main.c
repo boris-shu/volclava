@@ -813,6 +813,9 @@ processClient(struct clientNode *client, int *needFree)
         case BATCH_JOB_SIG:
             TIMEIT(0, do_signalReq(&xdrs, s, &from, client->fromHost, &reqHdr, &auth),"do_signalReq()");
             break;
+        case BATCH_JOB_BOX_KILL:
+            TIMEIT(0, do_jobBoxKillReq(&xdrs, s, &from, client->fromHost, &reqHdr, &auth), "do_jobBoxKillReq()");
+            break;
         case BATCH_JOB_MSG:
             NEW_BUCKET(bucket,buf);
             if (bucket) {
@@ -1182,6 +1185,7 @@ authRequest(struct lsfAuth *auth,
           || reqType == BATCH_JOB_SUB_PACK
           || reqType == BATCH_JOB_PEEK
           || reqType == BATCH_JOB_SIG
+          || reqType == BATCH_JOB_BOX_KILL
           || reqType == BATCH_QUE_CTRL
           || reqType == BATCH_RECONFIG
           || reqType == BATCH_JOB_MIG

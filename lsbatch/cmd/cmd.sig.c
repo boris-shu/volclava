@@ -32,6 +32,7 @@ extern int getSigVal (char *);
 extern char *getSigSymbolList (void);
 
 static int  signalJobs (LS_LONG_INT *, int);
+static int  killBoxJob (LS_LONG_INT *, int);
 static void prtSignaled (int, LS_LONG_INT);
 static int  sigValue;
 static LS_LONG_INT sigJobId;
@@ -39,6 +40,7 @@ static char   *sigUser, *sigQueue, *sigHost, *sigJobName;
 static time_t chkPeriod = LSB_CHKPERIOD_NOCHNG;
 static int chkOptions;
 static int runCount = 0;
+static int sigBoxKill = 0;
 
 static int do_options (int argc, char **argv, LS_LONG_INT **jobIds, int signalValue);
 void usage (char *cmd, int sig);
@@ -50,7 +52,7 @@ usage (char *cmd, int sig)
     fprintf(stderr, ": %s [-h] [-V] ", cmd);
 
     if (sig == SIGKILL)
-        fprintf(stderr, "[-l] [-m host_name] [-q queue_name]\n               [-u user_name | -u all] [0] [-r | -s sigval] [-J job_name] ");
+        fprintf(stderr, "[-l] [-b] [-m host_name] [-q queue_name]\n               [-u user_name | -u all] [0] [-r | -s sigval] [-J job_name] ");
     else if (sig == SIGCHK)
         fprintf(stderr,  "[-m host_name] [-q queue_name] [-u user_name |-u all]\n               [-p period] [-f] [-k] [-J job_name]\n               ");
     else if (sig == SIGDEL)
@@ -78,8 +80,8 @@ do_options (int argc, char **argv, LS_LONG_INT **jobIds, int signalValue)
     int sigflg=0;
     int forceflg=0;
     int newOptions = 0;
-
-
+    
+    sigBoxKill = 0;
     sigJobId   = 0;
     sigUser    = NULL;
     sigQueue   = NULL;
@@ -89,8 +91,11 @@ do_options (int argc, char **argv, LS_LONG_INT **jobIds, int signalValue)
 
     sigValue = signalValue;
 
-    while ((cc = getopt(argc, argv, "VhkSlq:u:m:p:rfs:J:n:ad")) != EOF) {
+    while ((cc = getopt(argc, argv, "VhkSlq:u:m:p:rfs:J:n:adb")) != EOF) {
         switch (cc) {
+        case 'b':
+            sigBoxKill = 1;
+            break;
         case 'u':
             if (sigUser)
                 usage(argv[0], signalValue);
@@ -246,6 +251,9 @@ do_options (int argc, char **argv, LS_LONG_INT **jobIds, int signalValue)
         }
     }
 
+    /* -b (box kill) is ignored when -r (force) or -s (signal value) is given */
+    if (forceflg || sigflg)
+        sigBoxKill = 0;
 
     if ((argc == optind) &&
 	    (sigUser == NULL) &&
@@ -298,6 +306,9 @@ bsignal (int argc, char **argv)
         exit(-1);
     }
 
+    if ((signalValue == SIGKILL) && (sigBoxKill == 1)) {
+        return (killBoxJob(jobIds, numJobs));
+    }
     return (signalJobs (jobIds, numJobs));
 
 }
@@ -344,6 +355,27 @@ signalJobs (LS_LONG_INT *jobIds, int numJobs)
 
     return (signaled ? !failsignal : FALSE);
 
+}
+
+static int
+killBoxJob (LS_LONG_INT *jobIds, int numJobs)
+{
+
+    if (numJobs <= 0)
+        return (FALSE);
+
+    if (lsb_killBoxJob(jobIds, numJobs) < 0) {
+        if (lsberrno == LSBE_NO_JOB)
+            fprintf(stderr, "No matching job found\n");
+        else
+            lsb_perror("bkill");
+        return (FALSE);
+    }
+
+    // TODO
+    printf((_i18n_msg_get(ls_catd,NL_SETN,480, "The requested operation is in progress.\n")));
+
+    return (TRUE);
 }
 
 static

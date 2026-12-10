@@ -1290,6 +1290,10 @@ extern int                  do_submitPackReq(XDR *, int, struct sockaddr_in *,
 extern int                  do_signalReq(XDR *, int, struct sockaddr_in *,
                                          char *, struct LSFHeader *,
                                          struct lsfAuth *);
+// kill jobs in the box
+extern int                  do_jobBoxKillReq(XDR *, int, struct sockaddr_in *,
+                                         char *, struct LSFHeader *,
+                                         struct lsfAuth *);
 extern int                  do_jobMsg(struct bucket *, XDR *, int,
                                       struct sockaddr_in *,
                                       char *, struct LSFHeader *,

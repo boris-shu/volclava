@@ -1380,6 +1380,101 @@ Reply:
 
 }
 
+// jobBoxKillReq is similar to signalReq, except that it kills the jobs in the box
+int
+do_jobBoxKillReq (XDR *xdrs, int chfd, struct sockaddr_in *from, char *hostName,
+              struct LSFHeader *reqHdr, struct lsfAuth *auth)
+{
+    static char             fname[] = "do_jobBoxKillReq";
+    char                    reply_buf[MSGSIZE];
+    XDR                     xdrs2;
+    struct jobBoxKillReq    boxKillReq;
+    int                     reply;
+    struct LSFHeader        replyHdr;
+    struct jData            *jpbw;
+    role_t                  role;
+    struct signalReq        sigReq;
+    int                     i;
+    int                     jobFound = 0;
+
+    memset(&boxKillReq, 0, sizeof(boxKillReq));
+
+    if (!xdr_jobBoxKillReq(xdrs, &boxKillReq, reqHdr)) {
+        reply = LSBE_XDR;
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_jobBoxKillReq");
+        FREEUP(boxKillReq.jobIds);
+        goto Reply;
+    }
+    boxKillReq.sigValue = sig_decode(boxKillReq.sigValue);
+
+    reply = LSBE_NO_ERROR;
+    for (i = 0; i < boxKillReq.numJobIds; i++) {
+        role = ROLE_NULL;
+
+        if ((jpbw = getJobData(boxKillReq.jobIds[i])) == NULL)
+            continue;
+        jobFound = 1;
+
+        if (auth) {
+            bool_t isQueueAdmin = isAuthQueAd(jpbw->qPtr, auth);
+            bool_t isRoot = (auth->uid == 0);
+            bool_t isClusterAdmin = isAuthManager(auth);
+            bool_t isOwner = isJobOwner(auth, jpbw);
+            bool_t isGrpPermitOk = jgrpPermitOk(auth, jpbw->jgrpNode);
+
+            if (!isRoot && !isQueueAdmin && !isClusterAdmin && !isOwner
+                && !isGrpPermitOk)
+                continue;
+
+            if (isRoot) role = ROLE_ROOT;
+            if (isQueueAdmin) role = ROLE_QUEUE_ADMIN;
+            if (isClusterAdmin) role = ROLE_CLUSTER_ADMIN;
+            if (isOwner) role = ROLE_OWNER;
+        }
+
+        if (IS_FINISH(jpbw->jStatus))
+            continue;
+
+        jpbw->pendEvent.sig = boxKillReq.sigValue;
+        jpbw->pendEvent.role = role;
+        eventPending = TRUE;
+
+        memset(&sigReq, 0, sizeof(sigReq));
+        sigReq.sigValue = boxKillReq.sigValue;
+        sigReq.jobId = boxKillReq.jobIds[i];
+        sigReq.role = role;
+
+        if (!auth)
+            log_signaljob(jpbw, &sigReq, -1, "unknown");
+        else
+            log_signaljob(jpbw, &sigReq, auth->uid, auth->lsfUserName);
+    }
+
+    if (!jobFound)
+        reply = LSBE_NO_JOB;
+
+    FREEUP(boxKillReq.jobIds);
+
+Reply:
+    xdrmem_create(&xdrs2, reply_buf, MSGSIZE, XDR_ENCODE);
+    initLSFHeader_(&replyHdr);
+    replyHdr.opCode = reply;
+
+    if (!xdr_encodeMsg(&xdrs2, (char *) NULL, &replyHdr, xdr_int, 0, NULL)) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_encodeMsg");
+        xdr_destroy(&xdrs2);
+        return -1;
+    }
+    if (chanWrite_(chfd, reply_buf, XDR_GETPOS(&xdrs2)) <= 0) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL_M, fname, "b_write_fix");
+        xdr_destroy(&xdrs2);
+        return -1;
+    }
+    xdr_destroy(&xdrs2);
+    return 0;
+
+}
+
 int
 do_jobMsg(struct bucket *bucket,
           XDR *xdrs,

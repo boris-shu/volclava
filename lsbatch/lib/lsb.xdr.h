@@ -49,6 +49,10 @@ extern bool_t xdr_signalReq(XDR *,
 			    struct signalReq *, 
 			    struct LSFHeader *);
 
+extern bool_t xdr_jobBoxKillReq(XDR *,
+			    struct jobBoxKillReq *,
+			    struct LSFHeader *);
+
 extern bool_t xdr_lsbMsg(XDR *, 
 			 struct lsbMsg *, 
 			 struct LSFHeader *);

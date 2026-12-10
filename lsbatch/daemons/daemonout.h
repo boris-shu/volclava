@@ -74,6 +74,7 @@ typedef enum {
     BATCH_JOB_SUB_PACK    = 41,
     BATCH_SHOWCONF       = 42,
     BATCH_RSRC_LIMIT_INFO  = 43,
+    BATCH_JOB_BOX_KILL     = 44,
     BATCH_SET_JOB_ATTR   = 90,
     READY_FOR_OP         = 1023,
     PREPARE_FOR_OP       = 1024,
@@ -310,6 +311,11 @@ struct signalReq {
     role_t    role;
 };
 
+struct jobBoxKillReq {
+    int    sigValue;
+    LS_LONG_INT *jobIds;
+    int    numJobIds;
+};
 
 struct jobMoveReq {
     int         opCode;

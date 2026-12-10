@@ -172,3 +172,67 @@ lsb_requeuejob(struct jobrequeue *reqPtr)
 
     return -1;
 }
+
+int
+lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds)
+{
+    struct jobBoxKillReq jobBoxKillReq;
+    char request_buf[MSGSIZE];
+    char *reply_buf;
+    XDR xdrs;
+    mbdReqType mbdReqtype;
+    int cc;
+    struct LSFHeader hdr;
+    struct lsfAuth auth;
+
+    if (jobIds == NULL || numJobIds <= 0) {
+        lsberrno = LSBE_BAD_ARG;
+        return (-1);
+    }
+
+    if (authTicketTokens_(&auth, NULL) == -1)
+        return (-1);
+
+    jobBoxKillReq.sigValue = sig_encode(SIG_TERM_USER);
+    jobBoxKillReq.jobIds = jobIds;
+    jobBoxKillReq.numJobIds = numJobIds;
+
+    mbdReqtype = BATCH_JOB_BOX_KILL;
+    xdrmem_create(&xdrs, request_buf, MSGSIZE, XDR_ENCODE);
+
+    initLSFHeader_(&hdr);
+    hdr.opCode = mbdReqtype;
+    if (!xdr_encodeMsg(&xdrs,
+                       (char *)&jobBoxKillReq,
+                       &hdr,
+                       xdr_jobBoxKillReq,
+                       0,
+                       &auth)) {
+        lsberrno = LSBE_XDR;
+        xdr_destroy(&xdrs);
+        return (-1);
+    }
+
+    if ((cc = callmbd(NULL,
+                      request_buf,
+                      XDR_GETPOS(&xdrs),
+                      &reply_buf,
+                      &hdr,
+                      NULL,
+                      NULL,
+                      NULL)) < 0) {
+        xdr_destroy(&xdrs);
+        return (-1);
+    }
+
+    xdr_destroy(&xdrs);
+
+    if (cc)
+        free(reply_buf);
+
+    lsberrno = hdr.opCode;
+    if (lsberrno == LSBE_NO_ERROR || lsberrno == LSBE_JOB_DEP)
+        return 0;
+
+    return -1;
+}

@@ -472,6 +472,59 @@ xdr_signalReq (XDR *xdrs, struct signalReq *signalReq, struct LSFHeader *hdr)
 
 
 bool_t
+xdr_jobBoxKillReq (XDR *xdrs, struct jobBoxKillReq *req, struct LSFHeader *hdr)
+{
+    int *jobArrIds = NULL, *jobArrElemIds = NULL;
+    int i;
+
+    if (!(xdr_int(xdrs, &(req->sigValue)) &&
+          xdr_int(xdrs, &(req->numJobIds))))
+        return (FALSE);
+
+    if (req->numJobIds > 0) {
+        if ((jobArrIds = (int *) calloc(req->numJobIds, sizeof(int))) == NULL) {
+            lsberrno = LSBE_NO_MEM;
+            return (FALSE);
+        }
+        if ((jobArrElemIds = (int *) calloc(req->numJobIds,
+                                            sizeof(int))) == NULL) {
+            lsberrno = LSBE_NO_MEM;
+            FREEUP(jobArrIds);
+            return (FALSE);
+        }
+    }
+
+    if (xdrs->x_op == XDR_DECODE && req->numJobIds > 0) {
+        if ((req->jobIds = (LS_LONG_INT *) calloc(req->numJobIds,
+                                                  sizeof(LS_LONG_INT))) == NULL) {
+            lsberrno = LSBE_NO_MEM;
+            FREEUP(jobArrIds);
+            FREEUP(jobArrElemIds);
+            return (FALSE);
+        }
+    }
+
+    for (i = 0; i < req->numJobIds; i++) {
+        if (xdrs->x_op == XDR_ENCODE)
+            jobId64To32(req->jobIds[i], &jobArrIds[i], &jobArrElemIds[i]);
+        if (!xdr_int(xdrs, &(jobArrIds[i])))
+            return (FALSE);
+    }
+
+    for (i = 0; i < req->numJobIds; i++) {
+        if (!xdr_int(xdrs, &(jobArrElemIds[i])))
+            return (FALSE);
+        if (xdrs->x_op == XDR_DECODE)
+            jobId32To64(&req->jobIds[i], jobArrIds[i], jobArrElemIds[i]);
+    }
+
+    FREEUP(jobArrIds);
+    FREEUP(jobArrElemIds);
+    return (TRUE);
+}
+
+
+bool_t
 xdr_lsbMsg(XDR *xdrs, struct lsbMsg *m, struct LSFHeader *hdr)
 {
     int xdrrc;
