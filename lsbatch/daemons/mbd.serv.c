@@ -1396,6 +1396,12 @@ do_jobBoxKillReq (XDR *xdrs, int chfd, struct sockaddr_in *from, char *hostName,
     struct signalReq        sigReq;
     int                     i;
     int                     jobFound = 0;
+    struct jobInfoReq       jobInfoReq;
+    struct jData            **joblist = NULL;
+    int                     listSize = 0;
+    LS_LONG_INT             *killJobIds = NULL;
+    int                     numKillJobIds = 0;
+    int                     killJobIdsAlloced = FALSE;
 
     memset(&boxKillReq, 0, sizeof(boxKillReq));
 
@@ -1403,15 +1409,52 @@ do_jobBoxKillReq (XDR *xdrs, int chfd, struct sockaddr_in *from, char *hostName,
         reply = LSBE_XDR;
         ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_jobBoxKillReq");
         FREEUP(boxKillReq.jobIds);
+        FREEUP(boxKillReq.userName);
+        FREEUP(boxKillReq.queue);
+        FREEUP(boxKillReq.host);
+        FREEUP(boxKillReq.jobName);
         goto Reply;
     }
-    boxKillReq.sigValue = sig_decode(boxKillReq.sigValue);
+    /* -b only applies to bkill; the signal is never taken from the wire */
+    boxKillReq.sigValue = SIG_TERM_USER;
 
     reply = LSBE_NO_ERROR;
-    for (i = 0; i < boxKillReq.numJobIds; i++) {
+
+    if (boxKillReq.numJobIds > 0) {
+        killJobIds = boxKillReq.jobIds;
+        numKillJobIds = boxKillReq.numJobIds;
+    } else {
+        /* No job id was sent: mbatchd resolves the job id list from
+           the filters instead */
+        memset(&jobInfoReq, 0, sizeof(jobInfoReq));
+        jobInfoReq.userName = (boxKillReq.userName && boxKillReq.userName[0])
+                              ? boxKillReq.userName
+                              : (auth ? auth->lsfUserName : "");
+        jobInfoReq.queue = boxKillReq.queue ? boxKillReq.queue : "";
+        jobInfoReq.host = boxKillReq.host ? boxKillReq.host : "";
+        jobInfoReq.jobName = boxKillReq.jobName ? boxKillReq.jobName : "";
+        jobInfoReq.jobId = 0;
+        jobInfoReq.options = CUR_JOB;
+
+        if ((reply = selectJobs(&jobInfoReq, &joblist, &listSize)) == LSBE_NO_ERROR
+            && listSize > 0) {
+            if ((killJobIds = (LS_LONG_INT *) calloc(listSize, sizeof(LS_LONG_INT)))
+                == NULL) {
+                reply = LSBE_NO_MEM;
+            } else {
+                killJobIdsAlloced = TRUE;
+                for (i = 0; i < listSize; i++)
+                    killJobIds[i] = joblist[i]->jobId;
+                numKillJobIds = listSize;
+            }
+        }
+        FREEUP(joblist);
+    }
+
+    for (i = 0; i < numKillJobIds; i++) {
         role = ROLE_NULL;
 
-        if ((jpbw = getJobData(boxKillReq.jobIds[i])) == NULL)
+        if ((jpbw = getJobData(killJobIds[i])) == NULL)
             continue;
         jobFound = 1;
 
@@ -1432,16 +1475,28 @@ do_jobBoxKillReq (XDR *xdrs, int chfd, struct sockaddr_in *from, char *hostName,
             if (isOwner) role = ROLE_OWNER;
         }
 
-        if (IS_FINISH(jpbw->jStatus))
-            continue;
+        if (jpbw->nodeType == JGRP_NODE_ARRAY) {
+            /* An array job id selects every unfinished element */
+            struct jData *jPtr;
 
-        jpbw->pendEvent.sig = boxKillReq.sigValue;
-        jpbw->pendEvent.role = role;
+            for (jPtr = jpbw->nextJob; jPtr; jPtr = jPtr->nextJob) {
+                if (IS_FINISH(jPtr->jStatus))
+                    continue;
+                jPtr->pendEvent.sig = boxKillReq.sigValue;
+                jPtr->pendEvent.role = role;
+            }
+        } else {
+            if (IS_FINISH(jpbw->jStatus))
+                continue;
+
+            jpbw->pendEvent.sig = boxKillReq.sigValue;
+            jpbw->pendEvent.role = role;
+        }
         eventPending = TRUE;
 
         memset(&sigReq, 0, sizeof(sigReq));
         sigReq.sigValue = boxKillReq.sigValue;
-        sigReq.jobId = boxKillReq.jobIds[i];
+        sigReq.jobId = killJobIds[i];
         sigReq.role = role;
 
         if (!auth)
@@ -1450,10 +1505,16 @@ do_jobBoxKillReq (XDR *xdrs, int chfd, struct sockaddr_in *from, char *hostName,
             log_signaljob(jpbw, &sigReq, auth->uid, auth->lsfUserName);
     }
 
-    if (!jobFound)
+    if (reply == LSBE_NO_ERROR && !jobFound)
         reply = LSBE_NO_JOB;
 
+    if (killJobIdsAlloced)
+        FREEUP(killJobIds);
     FREEUP(boxKillReq.jobIds);
+    FREEUP(boxKillReq.userName);
+    FREEUP(boxKillReq.queue);
+    FREEUP(boxKillReq.host);
+    FREEUP(boxKillReq.jobName);
 
 Reply:
     xdrmem_create(&xdrs2, reply_buf, MSGSIZE, XDR_ENCODE);
@@ -1466,7 +1527,7 @@ Reply:
         return -1;
     }
     if (chanWrite_(chfd, reply_buf, XDR_GETPOS(&xdrs2)) <= 0) {
-        ls_syslog(LOG_ERR, I18N_FUNC_FAIL_M, fname, "b_write_fix");
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL_M, fname, "chanWrite_");
         xdr_destroy(&xdrs2);
         return -1;
     }

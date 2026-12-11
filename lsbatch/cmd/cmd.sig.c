@@ -266,6 +266,26 @@ do_options (int argc, char **argv, LS_LONG_INT **jobIds, int signalValue)
     }
 
 
+    /* -b: only the job ids given on the command line are parsed here.
+       When job id 0 is given, getSpecJobIds returns 0 and the filters
+       (-u/-q/-m/-J) are sent to mbatchd, which resolves the job id list
+       itself, so that the list is not transferred back and forth. */
+    if (sigBoxKill) {
+        int options = LAST_JOB;
+        int numJobs;
+
+        numJobs = getSpecJobIds (argc, argv, jobIds, &options);
+        if (options & CUR_JOB)
+            return (numJobs);
+        if (numJobs > 0)
+            return (numJobs);
+
+        /* No job id given: same as without -b, only the last job
+           matching the filters is signalled. */
+        return (getJobIds (argc, argv, sigJobName, sigUser, sigQueue, sigHost,
+                           jobIds, newOptions));
+    }
+
     return (getJobIds (argc, argv, sigJobName, sigUser, sigQueue, sigHost,
                        jobIds, newOptions));
 
@@ -361,19 +381,16 @@ static int
 killBoxJob (LS_LONG_INT *jobIds, int numJobs)
 {
 
-    if (numJobs <= 0)
-        return (FALSE);
-
-    if (lsb_killBoxJob(jobIds, numJobs) < 0) {
+    if (lsb_killBoxJob(jobIds, numJobs, sigUser, sigQueue, sigHost, sigJobName) < 0) {
         if (lsberrno == LSBE_NO_JOB)
-            fprintf(stderr, "No matching job found\n");
+            fprintf(stderr, "%s\n", lsb_sysmsg());
         else
             lsb_perror("bkill");
         return (FALSE);
     }
 
     // TODO
-    printf((_i18n_msg_get(ls_catd,NL_SETN,480, "The requested operation is in progress.\n")));
+    printf((_i18n_msg_get(ls_catd, NL_SETN, 472, "The requested operation is in progress.\n")));
 
     return (TRUE);
 }

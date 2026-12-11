@@ -174,10 +174,12 @@ lsb_requeuejob(struct jobrequeue *reqPtr)
 }
 
 int
-lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds)
+lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds, char *userName, char *queue,
+               char *host, char *jobName)
 {
     struct jobBoxKillReq jobBoxKillReq;
-    char request_buf[MSGSIZE];
+    char *request_buf = NULL;
+    int requestLen;
     char *reply_buf;
     XDR xdrs;
     mbdReqType mbdReqtype;
@@ -185,20 +187,38 @@ lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds)
     struct LSFHeader hdr;
     struct lsfAuth auth;
 
-    if (jobIds == NULL || numJobIds <= 0) {
+    if (numJobIds < 0 || (numJobIds > 0 && jobIds == NULL)) {
         lsberrno = LSBE_BAD_ARG;
         return (-1);
     }
 
-    if (authTicketTokens_(&auth, NULL) == -1)
+    /* Each job id is sent as two ints; MSGSIZE leaves room for the
+       header, the auth record and the filter strings. */
+    if (numJobIds > (INFINIT_INT - MSGSIZE) / (2 * (int) sizeof(int))) {
+        lsberrno = LSBE_BAD_ARG;
         return (-1);
+    }
+    requestLen = MSGSIZE + numJobIds * 2 * (int) sizeof(int);
+    if ((request_buf = (char *) malloc(requestLen)) == NULL) {
+        lsberrno = LSBE_NO_MEM;
+        return (-1);
+    }
+
+    if (authTicketTokens_(&auth, NULL) == -1) {
+        FREEUP(request_buf);
+        return (-1);
+    }
 
     jobBoxKillReq.sigValue = sig_encode(SIG_TERM_USER);
     jobBoxKillReq.jobIds = jobIds;
     jobBoxKillReq.numJobIds = numJobIds;
+    jobBoxKillReq.userName = userName;
+    jobBoxKillReq.queue = queue;
+    jobBoxKillReq.host = host;
+    jobBoxKillReq.jobName = jobName;
 
     mbdReqtype = BATCH_JOB_BOX_KILL;
-    xdrmem_create(&xdrs, request_buf, MSGSIZE, XDR_ENCODE);
+    xdrmem_create(&xdrs, request_buf, requestLen, XDR_ENCODE);
 
     initLSFHeader_(&hdr);
     hdr.opCode = mbdReqtype;
@@ -210,6 +230,7 @@ lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds)
                        &auth)) {
         lsberrno = LSBE_XDR;
         xdr_destroy(&xdrs);
+        FREEUP(request_buf);
         return (-1);
     }
 
@@ -222,10 +243,12 @@ lsb_killBoxJob(LS_LONG_INT *jobIds, int numJobIds)
                       NULL,
                       NULL)) < 0) {
         xdr_destroy(&xdrs);
+        FREEUP(request_buf);
         return (-1);
     }
 
     xdr_destroy(&xdrs);
+    FREEUP(request_buf);
 
     if (cc)
         free(reply_buf);

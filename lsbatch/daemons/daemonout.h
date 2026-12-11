@@ -315,6 +315,10 @@ struct jobBoxKillReq {
     int    sigValue;
     LS_LONG_INT *jobIds;
     int    numJobIds;
+    char   *userName;
+    char   *queue;
+    char   *host;
+    char   *jobName;
 };
 
 struct jobMoveReq {

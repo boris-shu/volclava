@@ -1718,7 +1718,7 @@ extern int  lsb_chkpntjob P_((LS_LONG_INT, time_t, int));
 extern int  lsb_deletejob P_((LS_LONG_INT, int, int));
 extern int  lsb_forcekilljob P_((LS_LONG_INT));
 extern int  lsb_requeuejob P_((struct jobrequeue *));
-extern int  lsb_killBoxJob P_((LS_LONG_INT *, int));
+extern int  lsb_killBoxJob P_((LS_LONG_INT *, int, char *, char *, char *, char *));
 extern char *lsb_sysmsg P_((void));
 extern void lsb_perror P_((char *));
 extern char *lsb_sperror P_((char *));

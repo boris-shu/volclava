@@ -477,50 +477,52 @@ xdr_jobBoxKillReq (XDR *xdrs, struct jobBoxKillReq *req, struct LSFHeader *hdr)
     int *jobArrIds = NULL, *jobArrElemIds = NULL;
     int i;
 
-    if (!(xdr_int(xdrs, &(req->sigValue)) &&
-          xdr_int(xdrs, &(req->numJobIds))))
-        return (FALSE);
-
-    if (req->numJobIds > 0) {
-        if ((jobArrIds = (int *) calloc(req->numJobIds, sizeof(int))) == NULL) {
-            lsberrno = LSBE_NO_MEM;
-            return (FALSE);
+    if (xdr_int(xdrs, &(req->sigValue))
+        && xdr_int(xdrs, &(req->numJobIds))
+        && req->numJobIds >= 0) {
+        if (req->numJobIds > 0) {
+            if ((jobArrIds = (int *) calloc(req->numJobIds, sizeof(int))) == NULL
+                || (jobArrElemIds = (int *) calloc(req->numJobIds,
+                                                   sizeof(int))) == NULL) {
+                lsberrno = LSBE_NO_MEM;
+                goto Fail;
+            }
+            if (xdrs->x_op == XDR_DECODE
+                && (req->jobIds = (LS_LONG_INT *) calloc(req->numJobIds,
+                                                         sizeof(LS_LONG_INT))) == NULL) {
+                lsberrno = LSBE_NO_MEM;
+                goto Fail;
+            }
         }
-        if ((jobArrElemIds = (int *) calloc(req->numJobIds,
-                                            sizeof(int))) == NULL) {
-            lsberrno = LSBE_NO_MEM;
-            FREEUP(jobArrIds);
-            return (FALSE);
-        }
-    }
 
-    if (xdrs->x_op == XDR_DECODE && req->numJobIds > 0) {
-        if ((req->jobIds = (LS_LONG_INT *) calloc(req->numJobIds,
-                                                  sizeof(LS_LONG_INT))) == NULL) {
-            lsberrno = LSBE_NO_MEM;
+        for (i = 0; i < req->numJobIds; i++) {
+            if (xdrs->x_op == XDR_ENCODE)
+                jobId64To32(req->jobIds[i], &jobArrIds[i], &jobArrElemIds[i]);
+            if (!xdr_int(xdrs, &(jobArrIds[i])))
+                goto Fail;
+        }
+
+        for (i = 0; i < req->numJobIds; i++) {
+            if (!xdr_int(xdrs, &(jobArrElemIds[i])))
+                goto Fail;
+            if (xdrs->x_op == XDR_DECODE)
+                jobId32To64(&req->jobIds[i], jobArrIds[i], jobArrElemIds[i]);
+        }
+
+        if (xdr_var_string(xdrs, &(req->userName))
+            && xdr_var_string(xdrs, &(req->queue))
+            && xdr_var_string(xdrs, &(req->host))
+            && xdr_var_string(xdrs, &(req->jobName))) {
             FREEUP(jobArrIds);
             FREEUP(jobArrElemIds);
-            return (FALSE);
+            return (TRUE);
         }
     }
 
-    for (i = 0; i < req->numJobIds; i++) {
-        if (xdrs->x_op == XDR_ENCODE)
-            jobId64To32(req->jobIds[i], &jobArrIds[i], &jobArrElemIds[i]);
-        if (!xdr_int(xdrs, &(jobArrIds[i])))
-            return (FALSE);
-    }
-
-    for (i = 0; i < req->numJobIds; i++) {
-        if (!xdr_int(xdrs, &(jobArrElemIds[i])))
-            return (FALSE);
-        if (xdrs->x_op == XDR_DECODE)
-            jobId32To64(&req->jobIds[i], jobArrIds[i], jobArrElemIds[i]);
-    }
-
+Fail:
     FREEUP(jobArrIds);
     FREEUP(jobArrElemIds);
-    return (TRUE);
+    return (FALSE);
 }
 
 
