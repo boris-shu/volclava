@@ -472,7 +472,70 @@ xdr_jobSig (XDR *xdrs, struct jobSig *jobSig, struct LSFHeader *hdr)
 	jobId32To64(&jobSig->newJobId,newJobArrId,newJobArrElemId);
     }
     return (TRUE);
-} 
+}
+
+bool_t
+xdr_boxKillReq (XDR *xdrs, struct boxKillReq *boxKillReq, struct LSFHeader *hdr)
+{
+    int i;
+
+    if (!xdr_int(xdrs, &boxKillReq->numJobSigs))
+        return (FALSE);
+
+    if (xdrs->x_op == XDR_DECODE) {
+        FREEUP(boxKillReq->jobSigs);
+        if (boxKillReq->numJobSigs <= 0)
+            return (FALSE);
+        boxKillReq->jobSigs = (struct jobSig *) calloc(boxKillReq->numJobSigs,
+                                                       sizeof(struct jobSig));
+        if (boxKillReq->jobSigs == NULL)
+            return (FALSE);
+    }
+
+    for (i = 0; i < boxKillReq->numJobSigs; i++) {
+        if (!xdr_jobSig(xdrs, &boxKillReq->jobSigs[i], hdr))
+            return (FALSE);
+        /* xdr_jobSig() only keeps the actCmd of the last decoded signal in
+         * a static pointer and frees the previous one at the next decode.
+         * sbatchd never uses actCmd of a received signal. */
+        if (xdrs->x_op == XDR_DECODE)
+            boxKillReq->jobSigs[i].actCmd = NULL;
+    }
+
+    return (TRUE);
+}
+
+bool_t
+xdr_boxKillReqReply (XDR *xdrs, struct boxKillReqReply *boxReply,
+                      struct LSFHeader *hdr)
+{
+    struct boxKillJobResult *reply;
+    int i;
+
+    if (!xdr_int(xdrs, &boxReply->numReplies))
+        return (FALSE);
+
+    if (xdrs->x_op == XDR_DECODE) {
+        FREEUP(boxReply->replies);
+        if (boxReply->numReplies <= 0)
+            return (FALSE);
+        boxReply->replies = (struct boxKillJobResult *) calloc(boxReply->numReplies,
+                                                            sizeof(struct boxKillJobResult));
+        if (boxReply->replies == NULL)
+            return (FALSE);
+    }
+
+    for (i = 0; i < boxReply->numReplies; i++) {
+        reply = &boxReply->replies[i];
+        if (!xdr_int(xdrs, &reply->sbdReply))
+            return (FALSE);
+        if (reply->sbdReply == ERR_NO_ERROR
+            && !xdr_jobReply(xdrs, &reply->jobReply, hdr))
+            return (FALSE);
+    }
+
+    return (TRUE);
+}
 
 bool_t 
 xdr_jobReply (XDR *xdrs, struct jobReply *jobReply, struct LSFHeader *hdr)

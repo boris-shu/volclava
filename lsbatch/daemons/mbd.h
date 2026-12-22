@@ -50,6 +50,11 @@
 #define DEF_PRE_EXEC_DELAY    -1
 #define DEF_EADMIN_TRIGGER_DURATION  1
 #define DEF_EADMIN_TRIGGER_INTERVAL  0
+#define DEF_MAX_BOX_KILL_JOBS_PER_HOST  50
+/* How long mbatchd sends one request per job to a host whose sbatchd
+ * dropped a MBD_BOX_KILL request (an older sbatchd), before it tries
+ * a box kill request again */
+#define DEF_BOX_KILL_RETRY_INTVL  600
 
 /* Global MBD job lists
  */
@@ -635,6 +640,8 @@ struct hData {
     struct hData *back;
     char      *host;
     int       hostId;
+    /* do not send MBD_BOX_KILL to this host before this time */
+    time_t    boxKillRetryTime;
     char      *hostType;
     char      *hostModel;
     struct    hostent hostEnt;
@@ -693,6 +700,29 @@ struct sbdNode {
     time_t lastTime;
     int sigVal;
     int sigFlags;
+    /* MBD_BOX_KILL only: the jobs of the request, until the reply
+     * arrives. jobs[i].jData is set to NULL when the job is removed. */
+    struct boxKillJobCtx *jobs;
+    int numJobs;
+};
+
+/* One job of a box kill request sent to sbatchd, tracked by mbatchd until
+ * the reply of the request arrives */
+struct boxKillJobCtx {
+    struct jData *jData;
+    int sigVal;                /* SIG_TERM_USER, not encoded */
+    int sigFlags;
+    role_t role;
+};
+
+/* SIG_TERM_USER signals collected for one host, sent in one
+ * MBD_BOX_KILL request */
+struct boxKill {
+    struct hData *hPtr;
+    int numSigs;
+    int maxSigs;
+    struct jobSig *jobSigs;        /* encoded into the request */
+    struct boxKillJobCtx *jobs;   /* kept until the reply arrives */
 };
 
 extern struct sbdNode sbdNodeList;
@@ -1066,6 +1096,7 @@ extern struct sharedResource **sharedResources;
 
 extern int                     nSbdConnections;
 extern int                     maxSbdConnections;
+extern int                     maxBoxKillJobsPerHost;
 extern int                     maxJobPerSession;
 
 extern struct hostInfo *       LIMhosts;
@@ -1352,6 +1383,11 @@ extern int                  do_modifyReq (XDR *, int, struct sockaddr_in *,
 extern void                 doNewJobReply(struct sbdNode *, int);
 extern void                 doProbeReply(struct sbdNode *, int);
 extern void                 doSignalJobReply(struct sbdNode *sbdPtr, int);
+extern void                 doBoxKillReply(struct sbdNode *sbdPtr, int);
+extern struct boxKillJobCtx   *sbdNodeBoxKillJob(struct sbdNode *sbdPtr,
+                                            struct jData *jpbw);
+extern int                  sbdNodeDetachJob(struct sbdNode *sbdPtr,
+                                             struct jData *jpbw);
 extern void                 doSwitchJobReply(struct sbdNode *sbdPtr, int);
 extern int                  do_resourceInfoReq (XDR *, int,
                                                 struct sockaddr_in *,
@@ -1538,6 +1574,12 @@ extern sbdReplyType         start_job(struct jData *, struct qData *,
                                       struct jobReply *);
 extern sbdReplyType         signal_job(struct jData *jobPtr, struct jobSig *,
                                        struct jobReply *jobReply);
+extern int                  boxKillAdd(struct boxKill *box,
+                                       struct jData *jData,
+                                       struct jobSig *jobSig,
+                                       int sigValue, int actFlags,
+                                       role_t role);
+extern sbdReplyType         boxKillSend(struct boxKill *box);
 extern sbdReplyType         switch_job(struct jData *, int options);
 extern sbdReplyType         msg_job(struct jData *, struct Buffer *,
                                     struct jobReply *);

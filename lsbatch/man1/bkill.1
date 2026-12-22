@@ -9,7 +9,7 @@
 .BR
 .PP
 .PP
-\fBbkill\fR\fB \fR[\fB-l\fR] [\fB-R\fR] [\fB-J\fR\fB \fR\fIjob_name\fR] [\fB-m\fR\fB \fR\fIhost_name | \fR\fB-m\fR\fI host_group\fR] 
+\fBbkill\fR\fB \fR[\fB-l\fR] [\fB-b\fR] [\fB-R\fR] [\fB-J\fR\fB \fR\fIjob_name\fR] [\fB-m\fR\fB \fR\fIhost_name | \fR\fB-m\fR\fI host_group\fR] 
 [\fB-q\fR\fB \fR\fIqueue_name\fR] [\fB-r\fR | \fB-s (\fR\fIsignal_value\fR\fI | \fR\fIsignal_name\fR\fB)\fR] 
 [\fB-u\fR\fB \fR\fIuser_name | \fR\fB-u\fR\fI user_group\fR\fB | \fR\fB-u all\fR] 
 [\fIjob_ID \fR... | \fB0\fR | \fB"\fR\fIjob_ID\fR\fB[\fR\fIindex\fR\fB]"\fR ...]
@@ -74,6 +74,40 @@ A job ID or -m, -u, -q, or -J must be specified with bkill.
 .IP
 Displays the signal names supported by bkill. This is a subset of 
 signals supported by /bin/kill and is platform-dependent.
+
+
+.TP 
+\fB-b
+\fR
+.IP
+Kills large numbers of jobs as soon as possible. The job IDs and the -J, -m, 
+-q and -u options are sent to mbatchd in one request instead of one request 
+per job, and mbatchd sends the jobs to terminate on each host to sbatchd in 
+one request instead of one request per job.
+
+.IP
+Jobs in the PEND state are removed by mbatchd immediately, without sending 
+any signal to a job execution host. Other jobs, such as running jobs, are 
+killed as soon as possible and cleaned up normally.
+
+.IP
+The job IDs specified on the command line are sent to mbatchd as they are. 
+If the reserved job ID 0 is specified, mbatchd resolves the job list from 
+the -J, -m, -q and -u options. If no job ID is specified, only the most 
+recently submitted qualifying job is operated on, the same as without -b.
+
+.IP
+Jobs that cannot be killed, such as jobs of other users that the invoker is 
+not authorized to operate on, are silently skipped. The command returns as 
+soon as mbatchd accepts the request, without waiting for the jobs to be 
+terminated.
+
+.IP
+The number of jobs that are terminated per host in one request is limited 
+by the MAX_BOX_KILL_JOBS_PER_HOST parameter in lsb.params(5).
+
+.IP
+The -b option is ignored if it is used with the -r or -s option.
 
 
 .TP 

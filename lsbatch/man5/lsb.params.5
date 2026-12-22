@@ -865,6 +865,33 @@ The time in seconds the mbatchd has for scheduling pass.
 .PP
 .PP
 3
+.SH MAX_BOX_KILL_JOBS_PER_HOST
+.BR
+.PP
+.SS Syntax
+.BR
+.PP
+.PP
+\fBMAX_BOX_KILL_JOBS_PER_HOST = \fR\fIinteger
+\fR
+.SS Description
+.BR
+.PP
+.PP
+The maximum number of jobs mbatchd terminates on one host in one request
+to sbatchd, for example when jobs are killed with bkill -b. Only
+SIG_TERM_USER is sent in such a request, any other signal is sent with
+one request per job. A larger value makes mbatchd terminate more jobs
+per scheduling cycle. Each request uses one connection to sbatchd.
+.PP
+When sbatchd on a host cannot handle such a request, mbatchd sends one
+request per job to this host and tries a box kill request again after
+10 minutes.
+.SS Default
+.BR
+.PP
+.PP
+50
 .SH MAX_USER_PRIORITY
 .BR
 .PP

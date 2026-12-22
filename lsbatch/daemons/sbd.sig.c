@@ -376,20 +376,20 @@ terminateAct(struct jobCard *jp, int sigValue,
     }
 
     if (sigValue == SIG_KILL_REQUEUE) {
-	jp->jobSpecs.reasons |= EXIT_REQUEUE;
-	sigValue = SIG_TERM_USER;
+        jp->jobSpecs.reasons |= EXIT_REQUEUE;
+        sigValue = SIG_TERM_USER;
     }
     actCmd = jp->jobSpecs.terminateActCmd;
     defSigValue = getDefSigValue_(sigValue, jp->jobSpecs.terminateActCmd);
 
 
     if (jp->regOpFlag & REG_SIGNAL
-	&& (actCmd[0] == '\0')) {
+	    && (actCmd[0] == '\0')) {
 
-	if (jp->jSupStatus == JSUPER_STAT_SUSP) {
-	    mykillpg(jp, SIGCONT);
-	    jp->jSupStatus = -1;
-	}
+        if (jp->jSupStatus == JSUPER_STAT_SUSP) {
+            mykillpg(jp, SIGCONT);
+            jp->jSupStatus = -1;
+        }
 
         return (jobsig (jp, SIGKILL, TRUE));
     }
@@ -405,9 +405,9 @@ terminateAct(struct jobCard *jp, int sigValue,
 
     if (sigValue != defSigValue) {
 
-	if( sigValue == SIG_TERM_RUNLIMIT) {
-	    jobsig(jp, SIGQUIT, FALSE);
-	}
+        if( sigValue == SIG_TERM_RUNLIMIT) {
+            jobsig(jp, SIGQUIT, FALSE);
+        }
         return (jobsig (jp, defSigValue, TRUE));
     } else {
         if ((cc = jobact(jp, sigValue, actCmd, 0, TRUE)) >= 0) {

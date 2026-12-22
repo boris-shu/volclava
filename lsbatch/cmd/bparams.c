@@ -288,6 +288,9 @@ printLong (struct parameterInfo *reply)
 
     printf("%s:\n", I18N(2462, "The interval in minutes at which mbatchd calls the eadmin script, even if no job exception occurs"));
     printf("    %s = %d (minutes)\n\n", "EADMIN_TRIGGER_INTERVAL", reply->eadminTriggerInterval);
+
+    printf("%s:\n", I18N(2463, "Maximum number of jobs mbatchd terminates on one host in one request to sbatchd"));
+    printf("    %s = %d\n\n", "MAX_BOX_KILL_JOBS_PER_HOST", reply->maxBoxKillJobsPerHost);
 } 
 
 

@@ -388,6 +388,25 @@ struct jobReply {
     int           actStatus;
 };
 
+/* MBD_BOX_KILL request encoded on the wire: terminate (SIG_TERM_USER)
+ * several jobs of one host */
+struct boxKillReq {
+    int              numJobSigs;
+    struct jobSig    *jobSigs;
+};
+
+/* Result of one job of a MBD_BOX_KILL request */
+struct boxKillJobResult {
+    int              sbdReply;
+    struct jobReply  jobReply;      /* valid when sbdReply is ERR_NO_ERROR */
+};
+
+/* Reply to a whole MBD_BOX_KILL request: one boxKillJobResult per signal,
+ * in the order of the request */
+struct boxKillReqReply {
+    int                  numReplies;
+    struct boxKillJobResult   *replies;
+};
 
 enum _bufstat {
     MSG_STAT_QUEUED, MSG_STAT_SENT, MSG_STAT_RCVD
@@ -586,6 +605,11 @@ extern int xdr_jobSpecs(XDR *xdrs, struct jobSpecs *jobSpecs, struct LSFHeader *
 extern int xdr_sbdPackage1(XDR *xdrs, struct sbdPackage *, struct LSFHeader *);
 extern int xdr_jobReply(XDR *xdrs, struct jobReply *jobReply, struct LSFHeader *);
 extern int xdr_jobSig(XDR *xdrs, struct jobSig *jobSig, struct LSFHeader *);
+extern bool_t xdr_boxKillReq(XDR *xdrs, struct boxKillReq *boxKillReq,
+                              struct LSFHeader *);
+extern bool_t xdr_boxKillReqReply(XDR *xdrs,
+                                   struct boxKillReqReply *boxReply,
+                                   struct LSFHeader *);
 extern int xdr_chunkStatusReq(XDR *, struct chunkStatusReq *, struct LSFHeader *);
 
 extern float normalizeRq_(float rawql, float cpuFactor, int nprocs);

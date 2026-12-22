@@ -978,6 +978,8 @@ struct parameterInfo {
     int  detectIdleJobAfter;
     int  eadminTriggerDuration;
     int  eadminTriggerInterval;
+    /* Trailing field: not sent by an older mbatchd, INFINIT_INT then */
+    int  maxBoxKillJobsPerHost;
 };
 
 

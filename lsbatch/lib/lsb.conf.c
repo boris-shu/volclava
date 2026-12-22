@@ -433,6 +433,7 @@ do_Param(struct lsConf *conf, char *fname, int *lineNum)
         {"DETECT_IDLE_JOB_AFTER", NULL, 0}, /* 46 */
         {"EADMIN_TRIGGER_DURATION", NULL, 0},   /* 47 */
         {"EADMIN_TRIGGER_INTERVAL", NULL, 0},   /* 48 */
+        {"MAX_BOX_KILL_JOBS_PER_HOST", NULL, 0},     /* 49 */
         {NULL, NULL, 0}
     };
 
@@ -885,6 +886,16 @@ do_Param(struct lsConf *conf, char *fname, int *lineNum)
                         case 38:
                             pConf->param->maxPendSlots = value;
                             break;
+                        case 49:
+                            if (value > 0)
+                                pConf->param->maxBoxKillJobsPerHost = value;
+                            else {
+                                ls_syslog(LOG_ERR, I18N(5452,"%s: File%s in section Parameters ending at line %d: invalid value <%s> of <%s> : ignored;"), /* catgets 5452 */
+                                          pname, fname, *lineNum, keylist[i].val,
+                                          keylist[i].key);
+                                lsberrno = LSBE_CONF_WARNING;
+                            }
+                            break;
                         default:
                             ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 5074,
                                                              "%s: File%s in section Parameters ending at line %d: Impossible cases <%d>."), pname, fname, *lineNum, i); /* catgets 5074 */
@@ -993,6 +1004,7 @@ initParameterInfo(struct parameterInfo *param)
         param->detectIdleJobAfter = INFINIT_INT;
         param->eadminTriggerDuration = INFINIT_INT;
         param->eadminTriggerInterval = INFINIT_INT;
+        param->maxBoxKillJobsPerHost = INFINIT_INT;
     }
 }
 

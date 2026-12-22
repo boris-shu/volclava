@@ -566,6 +566,7 @@ processMsg(struct clientNode *client)
 
 
     if (sbdReqtype == MBD_NEW_JOB || sbdReqtype == MBD_SIG_JOB ||
+	sbdReqtype == MBD_BOX_KILL ||
 	sbdReqtype == MBD_SWIT_JOB || sbdReqtype == MBD_PROBE ||
 	sbdReqtype == MBD_REBOOT || sbdReqtype == MBD_SHUTDOWN ||
 	sbdReqtype == MBD_MODIFY_JOB) {
@@ -651,6 +652,11 @@ processMsg(struct clientNode *client)
 
     case MBD_SIG_JOB:
         TIMEIT(2, do_sigjob (&xdrs, client->chanfd, &reqHdr), "do_sigjob");
+        delay_check = TRUE;
+        break;
+
+    case MBD_BOX_KILL:
+        TIMEIT(2, do_boxkill (&xdrs, client->chanfd, &reqHdr), "do_boxkill");
         delay_check = TRUE;
         break;
 

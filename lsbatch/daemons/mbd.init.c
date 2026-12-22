@@ -1914,6 +1914,7 @@ setParams(struct paramConf *paramConf)
     setValue(jobDepLastSub, params->jobDepLastSub);
 
     setValue(maxSbdConnections, params->maxSbdConnections);
+    setValue(maxBoxKillJobsPerHost, params->maxBoxKillJobsPerHost);
 
     setValue(maxSchedStay, params->maxSchedStay);
     setValue(freshPeriod, params->freshPeriod);
@@ -2255,6 +2256,7 @@ setDefaultParams(void)
     rusageUpdatePercent = DEF_RUSAGE_UPDATE_PERCENT;
     condCheckTime = DEF_COND_CHECK_TIME;
     maxSbdConnections = DEF_MAX_SBD_CONNS;
+    maxBoxKillJobsPerHost = DEF_MAX_BOX_KILL_JOBS_PER_HOST;
     maxSchedStay = DEF_SCHED_STAY;
     freshPeriod = DEF_FRESH_PERIOD;
     maxJobArraySize = DEF_JOB_ARRAY_SIZE;

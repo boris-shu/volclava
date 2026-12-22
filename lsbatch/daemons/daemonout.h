@@ -351,7 +351,7 @@ typedef enum {
         MBD_REBOOT      = 5,
         MBD_SHUTDOWN    = 6,
 	CMD_SBD_DEBUG   = 7, 
-        UNUSED_8        = 8,
+        MBD_BOX_KILL    = 8,
 	MBD_MODIFY_JOB  = 9,
 
         SBD_JOB_SETUP   = 100, 

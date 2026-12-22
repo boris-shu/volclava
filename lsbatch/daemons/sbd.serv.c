@@ -642,41 +642,28 @@ do_probe(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
     return;
 }				
 
-void
-do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
+/* Signal the job of jobSig (decoded from a request) and return the reply
+ * code. jobReply is filled in when the code is ERR_NO_ERROR. */
+static sbdReplyType
+sigOneJob(struct jobSig *jobSig, struct jobReply *jobReply)
 {
-    static char        fname[] = "do_sigjob()";
-    char               reply_buf[MSGSIZE];
-    XDR                xdrs2;
-    struct jobSig      jobSig;
+    static char        fname[] = "sigOneJob()";
     sbdReplyType       reply;
-    struct jobReply    jobReply;
-    struct LSFHeader   replyHdr;
-    char               *replyStruct;
     struct jobCard     *jp = NULL;
     char               found = FALSE;
     int                cc;
     int                sigValue;
     int                savedActReasons;
     int                savedActSubReasons;
-    struct lsfAuth     *auth = NULL;
     
-    memset(&jobReply, 0, sizeof(struct jobReply));
-    if (!xdr_jobSig(xdrs, &jobSig, reqHdr)) {
-	reply = ERR_BAD_REQ;
-	ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_jobSig");
-	 
-	goto Reply1;
-    }
-    
-    jobSig.sigValue = sig_decode(jobSig.sigValue);
-    sigValue = jobSig.sigValue;
+    jobSig->sigValue = sig_decode(jobSig->sigValue);
+    sigValue = jobSig->sigValue;
 
     if (logclass & LC_SIGNAL)
-        ls_syslog(LOG_DEBUG, "do_sigJob: sigValue =%d", sigValue);
+        ls_syslog(LOG_DEBUG, "sigOneJob: sigValue =%d", sigValue);
     
     for (jp = jobQueHead->forw; (jp != jobQueHead); jp = jp->forw) {
-        if (jp->jobSpecs.jobId != jobSig.jobId)
+        if (jp->jobSpecs.jobId != jobSig->jobId)
             continue;
         found = TRUE;
         break;			
@@ -687,14 +674,14 @@ do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
         goto Reply1;
     }
     
-    if (jobSig.reasons & SUSP_MBD_LOCK) {
+    if (jobSig->reasons & SUSP_MBD_LOCK) {
         
-        jp->jobSpecs.reasons = jobSig.reasons;
-        jp->jobSpecs.subreasons = jobSig.subReasons;
+        jp->jobSpecs.reasons = jobSig->reasons;
+        jp->jobSpecs.subreasons = jobSig->subReasons;
         savedActReasons = jp->actReasons;       
         savedActSubReasons = jp->actSubReasons; 
-        jp->actReasons = jobSig.reasons;
-        jp->actSubReasons = jobSig.subReasons;
+        jp->actReasons = jobSig->reasons;
+        jp->actSubReasons = jobSig->subReasons;
     }
 
     
@@ -715,14 +702,14 @@ do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
     }
 
     if (isSigTerm(sigValue) == TRUE) {
-        jp->termCode = getTermCode(sigValue, jobSig.role);
+        jp->termCode = getTermCode(sigValue, jobSig->role);
     }
 
     if (!JOB_STARTED(jp)) {
         if (isSigTerm(sigValue) == TRUE) {
-            if ((cc = jobSigStart (jp, sigValue, jobSig.actFlags, jobSig.chkPeriod, NO_SIGLOG)) < 0)
-           	reply = ERR_SIG_RETRY;
-    	    else
+            if ((cc = jobSigStart (jp, sigValue, jobSig->actFlags, jobSig->chkPeriod, NO_SIGLOG)) < 0)
+           	    reply = ERR_SIG_RETRY;
+            else
             	reply = ERR_NO_ERROR;
 
             goto Reply;
@@ -744,7 +731,7 @@ do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
     
     if (jp->jobSpecs.actPid || (jp->jobSpecs.jStatus & JOB_STAT_MIG)) {
 
-        if ((cc = jobSigStart (jp, sigValue, jobSig.actFlags, jobSig.chkPeriod, NO_SIGLOG)) < 0)
+        if ((cc = jobSigStart (jp, sigValue, jobSig->actFlags, jobSig->chkPeriod, NO_SIGLOG)) < 0)
             reply = ERR_SIG_RETRY;
         else { 
             jp->jobSpecs.jStatus &= ~JOB_STAT_MIG;
@@ -755,8 +742,8 @@ do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
 
     if ((cc = jobSigStart (jp, 
                            sigValue, 
-                           jobSig.actFlags, 
-                           jobSig.chkPeriod, 
+                           jobSig->actFlags, 
+                           jobSig->chkPeriod, 
                            NO_SIGLOG)) < 0)        
         reply = ERR_SIG_RETRY;
     else
@@ -766,32 +753,62 @@ Reply:
     sbdlog_newstatus(jp); 
 
 Reply1:
+    if (reply == ERR_NO_ERROR) {
+        jobReply->jobPid = jp->jobSpecs.jobPid;
+        jobReply->actPid = jp->jobSpecs.actPid;
+        jobReply->jobId = jp->jobSpecs.jobId;
+        jobReply->jobPGid = jp->jobSpecs.jobPGid;
+        jobReply->jStatus = jp->jobSpecs.jStatus;
+        jobReply->reasons = jp->jobSpecs.reasons;
+        jobReply->actStatus = jp->actStatus;  
+    } else {        
+        if (reply != ERR_NO_JOB)   
+            if  ((jp != NULL) && (jobSig->reasons & SUSP_MBD_LOCK)) {
+                jp->actReasons = savedActReasons;       
+                jp->actSubReasons = savedActSubReasons; 
+            }
+    }
+    if (jp != NULL)
+        jp->actStatus = ACT_NO;   
+
+    return (reply);
+}
+
+void
+do_sigjob(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
+{
+    static char        fname[] = "do_sigjob()";
+    char               reply_buf[MSGSIZE];
+    XDR                xdrs2;
+    struct jobSig      jobSig;
+    sbdReplyType       reply;
+    struct jobReply    jobReply;
+    struct LSFHeader   replyHdr;
+    char               *replyStruct;
+    struct lsfAuth     *auth = NULL;
+    
+    memset(&jobSig, 0, sizeof(struct jobSig));
+    memset(&jobReply, 0, sizeof(struct jobReply));
+    if (!xdr_jobSig(xdrs, &jobSig, reqHdr)) {
+        reply = ERR_BAD_REQ;
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_jobSig");
+        
+        goto Reply1;
+    }
+    
+    reply = sigOneJob(&jobSig, &jobReply);
+
+Reply1:
 
     xdrmem_create(&xdrs2, reply_buf, MSGSIZE, XDR_ENCODE);
 
     initLSFHeader_(&replyHdr);
     replyHdr.opCode = reply;
-    if (reply == ERR_NO_ERROR) {
-        jobReply.jobPid = jp->jobSpecs.jobPid;
-        jobReply.actPid = jp->jobSpecs.actPid;
-        jobReply.jobId = jp->jobSpecs.jobId;
-        jobReply.jobPGid = jp->jobSpecs.jobPGid;
-        jobReply.jStatus = jp->jobSpecs.jStatus;
-        jobReply.reasons = jp->jobSpecs.reasons;
-        jobReply.actStatus = jp->actStatus;  
-        replyStruct = (char *) &jobReply;
-    } else {        
-        if (reply != ERR_NO_JOB)   
-            if  ((jp != NULL) && (jobSig.reasons & SUSP_MBD_LOCK)) {
-                jp->actReasons = savedActReasons;       
-                jp->actSubReasons = savedActSubReasons; 
-            }
-        replyStruct = (char *) 0;
-    }
+    replyStruct = (reply == ERR_NO_ERROR) ? (char *) &jobReply : (char *) 0;
 
     if (!xdr_encodeMsg(&xdrs2, replyStruct, &replyHdr, xdr_jobReply, 0, auth)) {
         ls_syslog(LOG_ERR, I18N_JOB_FAIL_S_M, fname, 
-                  lsb_jobid2str(jp->jobSpecs.jobId), "xdr_jobReply");
+                  lsb_jobid2str(jobSig.jobId), "xdr_jobReply");
         relife(fname, "xdr_jobReply");
     }
     
@@ -799,13 +816,89 @@ Reply1:
         ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 5821,
                                          "%s: Sending jobReply (len=%d) to master failed for job <%s>: %m"), fname, XDR_GETPOS(&xdrs2), lsb_jobid2str(jobSig.jobId)); /* catgets 5821 */
     }
-    if (jp != NULL)
-        jp->actStatus = ACT_NO;   
 
     xdr_destroy(&xdrs2);
 
     return;
-}				
+}
+
+/* MBD_BOX_KILL: terminate (SIG_TERM_USER) a set of jobs of this host.
+ * One reply lists the result of every job of the request. */
+void
+do_boxkill(XDR * xdrs, int chfd, struct LSFHeader * reqHdr)
+{
+    static char        fname[] = "do_boxkill()";
+    char               *reply_buf = NULL;
+    XDR                xdrs2;
+    struct boxKillReq  boxKillReq;
+    struct boxKillReqReply boxReply;
+    sbdReplyType       reply;
+    struct LSFHeader   replyHdr;
+    char               *replyStruct;
+    struct lsfAuth     *auth = NULL;
+    int                buflen;
+    int                i;
+    
+    memset(&boxKillReq, 0, sizeof(struct boxKillReq));
+    memset(&boxReply, 0, sizeof(struct boxKillReqReply));
+
+    reply = ERR_NO_ERROR;
+    if (!xdr_boxKillReq(xdrs, &boxKillReq, reqHdr)) {
+        reply = ERR_BAD_REQ;
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_boxKillReq");
+        goto Reply;
+    }
+
+    /* A box kill request only terminates jobs: anything else is a
+     * request mbatchd is not expected to send */
+    for (i = 0; i < boxKillReq.numJobSigs; i++) {
+        if (sig_decode(boxKillReq.jobSigs[i].sigValue) != SIG_TERM_USER) {
+            reply = ERR_BAD_REQ;
+            ls_syslog(LOG_ERR, "%s: Signal <%d> is not SIG_TERM_USER",
+                      fname, boxKillReq.jobSigs[i].sigValue);
+            goto Reply;
+        }
+    }
+
+    boxReply.numReplies = boxKillReq.numJobSigs;
+    boxReply.replies = (struct boxKillJobResult *) calloc(boxReply.numReplies,
+						       sizeof(struct boxKillJobResult));
+    if (boxReply.replies == NULL) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "calloc");
+        reply = ERR_MEM;
+        goto Reply;
+    }
+
+    if (logclass & LC_SIGNAL)
+        ls_syslog(LOG_DEBUG, "%s: %d signals", fname, boxKillReq.numJobSigs);
+
+    /* One reply lists the result of every signal, in the order of the request */
+    for (i = 0; i < boxKillReq.numJobSigs; i++)
+	    boxReply.replies[i].sbdReply = sigOneJob(&boxKillReq.jobSigs[i],
+						   &boxReply.replies[i].jobReply);
+
+Reply:
+    buflen = boxReply.numReplies * (sizeof(struct boxKillJobResult) + 8) + MSGSIZE;
+    reply_buf = (char *) my_malloc(buflen, fname);
+    xdrmem_create(&xdrs2, reply_buf, buflen, XDR_ENCODE);
+
+    initLSFHeader_(&replyHdr);
+    replyHdr.opCode = reply;
+    replyStruct = (reply == ERR_NO_ERROR) ? (char *) &boxReply : (char *) 0;
+    if (!xdr_encodeMsg(&xdrs2, replyStruct, &replyHdr, xdr_boxKillReqReply, 0, auth)) {
+	    ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_boxKillReqReply");
+    } else if (chanWrite_(chfd, reply_buf, XDR_GETPOS(&xdrs2)) <= 0) {
+	    ls_syslog(LOG_ERR, "%s: Sending jobReply (len=%d) to master failed for %d signals: %m",
+                  fname, XDR_GETPOS(&xdrs2), boxReply.numReplies);
+    }
+
+    xdr_destroy(&xdrs2);
+    FREEUP(reply_buf);
+    FREEUP(boxReply.replies);
+    FREEUP(boxKillReq.jobSigs);
+
+    return;
+}
 
 
 void

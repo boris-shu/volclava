@@ -232,6 +232,7 @@ extern void shutDownClient(struct clientNode *);
 extern void do_newjob(XDR *xdrs, int s, struct LSFHeader *);
 extern void do_switchjob(XDR *xdrs, int s, struct LSFHeader *);
 extern void do_sigjob(XDR *xdrs, int s, struct LSFHeader *);
+extern void do_boxkill(XDR *xdrs, int s, struct LSFHeader *);
 extern void do_probe(XDR *xdrs, int s, struct LSFHeader *);
 extern void do_reboot(XDR *xdrs, int s, struct LSFHeader *);
 extern void do_shutdown(XDR *xdrs, int s, struct LSFHeader *);

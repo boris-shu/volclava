@@ -45,6 +45,39 @@ extern sbdReplyType start_ajob (struct jData *jDataPtr, struct qData *qp, struct
 
 struct sbdNode sbdNodeList = {&sbdNodeList, &sbdNodeList, 0, NULL, NULL, 0};
 
+/* Return the entry of jpbw in the box kill request sbdPtr, or NULL when
+ * sbdPtr is not a MBD_BOX_KILL request or has no signal for jpbw. */
+struct boxKillJobCtx *
+sbdNodeBoxKillJob(struct sbdNode *sbdPtr, struct jData *jpbw)
+{
+    int i;
+
+    if (sbdPtr->reqCode != MBD_BOX_KILL)
+        return (NULL);
+
+    for (i = 0; i < sbdPtr->numJobs; i++) {
+        if (sbdPtr->jobs[i].jData == jpbw)
+            return (&sbdPtr->jobs[i]);
+    }
+
+    return (NULL);
+}
+
+/* Remove jpbw from the box kill request sbdPtr so that jpbw can be freed.
+ * The request stays in flight for the other jobs of the request.
+ * Returns FALSE when sbdPtr is not a box kill request holding jpbw. */
+int
+sbdNodeDetachJob(struct sbdNode *sbdPtr, struct jData *jpbw)
+{
+    struct boxKillJobCtx *sigJob = sbdNodeBoxKillJob(sbdPtr, jpbw);
+
+    if (sigJob == NULL)
+        return (FALSE);
+
+    sigJob->jData = NULL;
+    return (TRUE);
+}
+
 sbdReplyType
 start_job (struct jData *jDataPtr, struct qData *qp, struct jobReply *jobReply)
 {
@@ -364,6 +397,155 @@ signal_job (struct jData *jp,
 
     return (reply);
 
+}
+
+/* Add one SIG_TERM_USER signal to the box kill request for the host of
+ * the request. */
+int
+boxKillAdd (struct boxKill *box,
+            struct jData *jData,
+            struct jobSig *jobSig,
+            int sigValue, int actFlags, role_t role)
+{
+    struct jobSig      *jobSigs;
+    struct boxKillJobCtx *jobs;
+    int                newMax;
+
+    if (box->numSigs >= box->maxSigs) {
+        newMax = (box->maxSigs > 0) ? box->maxSigs * 2 : maxBoxKillJobsPerHost;
+        /* The two new arrays are allocated before the box is changed, so
+         * that a failed allocation leaves the box as it was */
+        jobs = (struct boxKillJobCtx *) malloc(newMax
+                                               * sizeof(struct boxKillJobCtx));
+        if (jobs == NULL)
+            return (-1);
+        jobSigs = (struct jobSig *) malloc(newMax * sizeof(struct jobSig));
+        if (jobSigs == NULL) {
+            FREEUP(jobs);
+            return (-1);
+        }
+        /* The new arrays are cleared before the copy, so that the slots
+         * added by the growth hold no stale data */
+        memset(jobs, 0, newMax * sizeof(struct boxKillJobCtx));
+        memset(jobSigs, 0, newMax * sizeof(struct jobSig));
+        if (box->numSigs > 0) {
+            memcpy(jobs, box->jobs,
+                   box->numSigs * sizeof(struct boxKillJobCtx));
+            memcpy(jobSigs, box->jobSigs,
+                   box->numSigs * sizeof(struct jobSig));
+        }
+        FREEUP(box->jobs);
+        FREEUP(box->jobSigs);
+        box->jobs = jobs;
+        box->jobSigs = jobSigs;
+        box->maxSigs = newMax;
+    }
+
+    box->jobSigs[box->numSigs] = *jobSig;
+    box->jobs[box->numSigs].jData = jData;
+    box->jobs[box->numSigs].sigVal = sigValue;
+    box->jobs[box->numSigs].sigFlags = actFlags;
+    box->jobs[box->numSigs].role = role;
+    box->numSigs++;
+
+    return (0);
+}
+
+/* Send the SIG_TERM_USER signals collected in box to sbatchd of the host
+ * in one MBD_BOX_KILL request. The reply is processed by
+ * doBoxKillReply(). When the request is in flight box->jobs belongs to
+ * the sbdNode, so the box starts with new arrays. The box is empty when
+ * the call returns. */
+sbdReplyType
+boxKillSend (struct boxKill *box)
+{
+    static char        fname[] = "boxKillSend()";
+    struct LSFHeader   hdr;
+    struct boxKillReq  boxKillReq;
+    char               *request_buf = NULL;
+    char               *reply_buf;
+    XDR                xdrs;
+    sbdReplyType       reply;
+    static char        lastHost[MAXHOSTNAMELEN];
+    static int         errcnt;
+    struct hData       *hostData = box->hPtr;
+    char               *toHost = box->hPtr->host;
+    int                i;
+    int                buflen;
+    int                cc;
+    int                numSigs = box->numSigs;
+    int                socket;
+    struct sbdNode     sbdNode;
+    struct boxKillJobCtx *jobs = box->jobs;
+
+    if (numSigs <= 0)
+        return (ERR_NO_ERROR);
+
+    boxKillReq.numJobSigs = numSigs;
+    boxKillReq.jobSigs = box->jobSigs;
+    for (i = 0; i < numSigs; i++)
+        box->jobSigs[i].sigValue = sig_encode(box->jobSigs[i].sigValue);
+
+    if (logclass & LC_SIGNAL)
+        ls_syslog(LOG_DEBUG, "%s: %d signals to host <%s>",
+                  fname, numSigs, toHost);
+
+    hdr.opCode = MBD_BOX_KILL;
+    buflen = MSGSIZE;
+    for (i = 0; i < numSigs; i++)
+        buflen += strlen(box->jobSigs[i].actCmd) + sizeof(struct jobSig) + 64;
+
+    request_buf = (char *) my_malloc(buflen, fname);
+    xdrmem_create(&xdrs, request_buf, buflen, XDR_ENCODE);
+    if (!xdr_encodeMsg(&xdrs, (char *)&boxKillReq, &hdr, xdr_boxKillReq, 0,
+                       NULL)) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_encodeMsg");
+        xdr_destroy(&xdrs);
+        FREEUP(request_buf);
+        reply = ERR_FAIL;
+        goto Done;
+    }
+
+    memset(&sbdNode, 0, sizeof(struct sbdNode));
+    sbdNode.jData = NULL;
+    sbdNode.hData = hostData;
+    sbdNode.reqCode = MBD_BOX_KILL;
+    sbdNode.jobs = jobs;
+    sbdNode.numJobs = numSigs;
+
+    reply = callSBD(toHost, request_buf, XDR_GETPOS(&xdrs), &reply_buf, &hdr,
+                    NULL, NULL, hostData, lastHost, fname, &errcnt, &cc,
+                    CALL_SERVER_NO_WAIT_REPLY | CALL_SERVER_NO_HANDSHAKE,
+                    &sbdNode, &socket);
+    xdr_destroy(&xdrs);
+    FREEUP(request_buf);
+
+    if (logclass & LC_SIGNAL && reply != ERR_NO_ERROR)
+        ls_syslog(LOG_DEBUG, "%s: %d signals to host <%s> reply %d",
+                  fname, numSigs, toHost, reply);
+
+    if (reply != ERR_NO_ERROR)
+        goto Done;
+
+    /* sbdNode owns the list of jobs until the reply arrives */
+    box->jobs = NULL;
+    box->maxSigs = 0;
+
+Done:
+    /* On success the signal is on its way, otherwise it has to be sent
+     * again; both are the same as for a signal sent by signal_job() */
+    for (i = 0; i < numSigs; i++)
+        signalReplyCode(reply, jobs[i].jData, jobs[i].sigVal,
+                        jobs[i].sigFlags, jobs[i].role);
+
+    /* The box is empty: the signals are encoded and jobs belongs to the
+     * sbdNode when the request is in flight */
+    FREEUP(box->jobSigs);
+    FREEUP(box->jobs);
+    box->numSigs = 0;
+    box->maxSigs = 0;
+
+    return (reply);
 }
 
 sbdReplyType

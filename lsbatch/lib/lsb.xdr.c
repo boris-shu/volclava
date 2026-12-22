@@ -833,6 +833,16 @@ xdr_parameterInfo (XDR *xdrs, struct parameterInfo *paramInfo,
         return (FALSE);
     }
 
+    /* The reply of an older mbatchd ends here: the parameter is not
+     * configured on that mbatchd. */
+    if (!xdr_int(xdrs, &paramInfo->maxBoxKillJobsPerHost)) {
+        if (xdrs->x_op == XDR_DECODE) {
+            paramInfo->maxBoxKillJobsPerHost = INFINIT_INT;
+            return (TRUE);
+        }
+        return (FALSE);
+    }
+
     return(TRUE);
 }
 

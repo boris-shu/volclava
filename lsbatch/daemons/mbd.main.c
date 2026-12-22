@@ -151,6 +151,7 @@ static int jobPriorityUpdIntvl = -1;
 
 int nSbdConnections = 0;
 int maxSbdConnections = DEF_MAX_SBD_CONNS;
+int maxBoxKillJobsPerHost = DEF_MAX_BOX_KILL_JOBS_PER_HOST;
 int numResources = 0;
 struct hostInfo *LIMhosts = NULL;
 int    numLIMhosts = 0;
@@ -1345,6 +1346,10 @@ processSbdNode(struct sbdNode *sbdPtr, int exception)
             break;
         case MBD_SIG_JOB:
             doSignalJobReply(sbdPtr, exception);
+            break;
+        case MBD_BOX_KILL:
+            doBoxKillReply(sbdPtr, exception);
+            FREEUP(sbdPtr->jobs);
             break;
         case MBD_NEW_JOB_KEEP_CHAN:
             break;

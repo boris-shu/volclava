@@ -42,6 +42,11 @@
 
 struct listSet  *voidJobList = NULL;
 
+/* box of signals collected by resigJobs(), one per host */
+static struct boxKill *boxKills = NULL;
+static int              numBoxKills = 0;
+static int              maxBoxKills = 0;
+
 void                 freeNewJob(struct jData *newjob);
 extern void          initResVal(struct resVal* );
 extern int           userJobLimitOk (struct jData *, int, int *);
@@ -56,9 +61,13 @@ static int           acceptJob(struct qData *, struct jData *,
                                int *, struct lsfAuth *);
 static int           getCpuLimit(struct jData *, struct submitReq *);
 static void          insertAndShift(struct jData *, struct jData *, int, int);
-static int           resigJobs1(struct jData *, int *);
+static int           resigJobs1(struct jData *, int *, struct boxKill *);
+static struct boxKill *boxKillFind(struct hData *);
+static struct boxKill *boxKillGet(struct hData *);
+static void          boxKillsSend(void);
 static void          sndJobMsgs(struct hData *, int *);
-static sbdReplyType  sigStartedJob(struct jData *, int, time_t, int, int);
+static sbdReplyType  sigStartedJob(struct jData *, int, time_t, int, int,
+                                   struct boxKill *);
 static void          reorderSJL1(struct jData *);
 static int           matchJobStatus(int, int);
 static double        acumulateValue(double, double);
@@ -570,7 +579,7 @@ batchAllocateJobIds(int count, int *allocatedIds)
     
     /* Optimized pre-allocation: minimize getJobData() calls
      * Instead of checking each ID individually for each job,
-     * we use a simpler strategy for batch allocation */
+     * we use a simpler strategy for box allocation */
     candidateId = nextJobId;
     for (i = 0; i < count; i++) {
         skipCount = 0;
@@ -1974,7 +1983,8 @@ signalJob (struct signalReq *signalReq, struct lsfAuth *auth)
                 break;
             }
             sbdReply = sigStartedJob (jpbw, signalReq->sigValue,
-                                      signalReq->chkPeriod, signalReq->role, 0);
+                                      signalReq->chkPeriod, signalReq->role, 0,
+                                      NULL);
             switch (sbdReply) {
                 case ERR_NO_ERROR:
                     reply = LSBE_NO_ERROR;
@@ -2084,7 +2094,7 @@ sigPFjob (struct jData *jData, int sigValue, time_t chkPeriod, int role, int log
 
 static sbdReplyType
 sigStartedJob (struct jData *jData, int sigValue, time_t chkPeriod,
-               int role, int actFlags)
+               int role, int actFlags, struct boxKill *box)
 {
     static char fname[] = "sigStartedJob";
     sbdReplyType reply;
@@ -2094,6 +2104,8 @@ sigStartedJob (struct jData *jData, int sigValue, time_t chkPeriod,
 
     memset(&jobReply, 0, sizeof(struct jobReply));
 
+    /* box is not NULL: a SIG_TERM_USER signal is added to the box kill
+     * request instead of being sent to sbatchd on its own */
     if (jData->hPtr[0]->flags & HOST_LOST_FOUND) {
 
         if ((sigValue == SIG_TERM_USER)
@@ -2174,6 +2186,16 @@ sigStartedJob (struct jData *jData, int sigValue, time_t chkPeriod,
 
     jobSig.reasons = jData->newReason;
     jobSig.subReasons = jData->subreasons;
+
+    if (box != NULL && sigValue == SIG_TERM_USER) {
+        /* Sent with the other signals of the box by boxKillSend(), the
+         * reply of the box is handled by doBoxKillReply(). Only
+         * SIG_TERM_USER is sent in a box kill request, any other signal
+         * is sent to sbatchd on its own. */
+        if (boxKillAdd(box, jData, &jobSig, sigValue, actFlags, role) == 0)
+            return (ERR_NO_ERROR);
+        return (ERR_FAIL);
+    }
 
     reply = signal_job (jData, &jobSig, &jobReply);
     signalReplyCode(reply, jData, sigValue, actFlags, role);
@@ -3021,7 +3043,7 @@ statusJob(struct statusReq *statusReq, struct hostent *hp, int *schedule)
     hData = getHostData (hp->h_name);
     if (hData == NULL) {
         ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 6513,
-                                         "%s: Received job status update from host <%s> that is not configured as a batch server"), fname, hp->h_name); /* catgets 6513 */
+                                         "%s: Received job status update from host <%s> that is not configured as a box server"), fname, hp->h_name); /* catgets 6513 */
         return (LSBE_SBATCHD);
     }
     hStatChange (hData, 0);
@@ -3615,6 +3637,7 @@ static char
 ususpPendingEvent(struct jData *jpbw)
 {
     struct sbdNode *sbdPtr, *nextSbdPtr;
+    struct boxKillJobCtx *sigJob;
 
     if (jpbw->pendEvent.sig == SIG_SUSP_USER)
         return TRUE;
@@ -3622,8 +3645,10 @@ ususpPendingEvent(struct jData *jpbw)
     for (sbdPtr = sbdNodeList.forw; sbdPtr != &sbdNodeList;
          sbdPtr = nextSbdPtr) {
         nextSbdPtr = sbdPtr->forw;
-        if (sbdPtr->jData == jpbw && sbdPtr->reqCode == MBD_SIG_JOB &&
-            sbdPtr->sigVal == SIG_SUSP_USER)
+        if ((sbdPtr->jData == jpbw && sbdPtr->reqCode == MBD_SIG_JOB &&
+             sbdPtr->sigVal == SIG_SUSP_USER) ||
+            ((sigJob = sbdNodeBoxKillJob(sbdPtr, jpbw)) != NULL &&
+             sigJob->sigVal == SIG_SUSP_USER))
             return TRUE;
     }
 
@@ -3635,6 +3660,7 @@ static char
 terminatePendingEvent(struct jData *jpbw)
 {
     struct sbdNode *sbdPtr, *nextSbdPtr;
+    struct boxKillJobCtx *sigJob;
 
     if (isSigTerm(jpbw->pendEvent.sig))
         return TRUE;
@@ -3642,8 +3668,10 @@ terminatePendingEvent(struct jData *jpbw)
     for (sbdPtr = sbdNodeList.forw; sbdPtr != &sbdNodeList;
          sbdPtr = nextSbdPtr) {
         nextSbdPtr = sbdPtr->forw;
-        if (sbdPtr->jData == jpbw && sbdPtr->reqCode == MBD_SIG_JOB &&
-            isSigTerm(sbdPtr->sigVal))
+        if ((sbdPtr->jData == jpbw && sbdPtr->reqCode == MBD_SIG_JOB &&
+             isSigTerm(sbdPtr->sigVal)) ||
+            ((sigJob = sbdNodeBoxKillJob(sbdPtr, jpbw)) != NULL &&
+             isSigTerm(sigJob->sigVal)))
             return TRUE;
     }
 
@@ -3674,7 +3702,7 @@ rusageJob (struct statusReq *statusReq, struct hostent *hp)
     hData = getHostData (hp->h_name);
     if (hData == NULL) {
         ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 6521,
-                                         "%s: Received job rusage update from host <%s> that is not configured as a batch server"), fname, hp->h_name); /* catgets 6521 */
+                                         "%s: Received job rusage update from host <%s> that is not configured as a box server"), fname, hp->h_name); /* catgets 6521 */
         return (LSBE_SBATCHD);
     }
     hStatChange (hData, 0);
@@ -3906,6 +3934,8 @@ cleanSbdNode(struct jData *jpbw)
     for (sbdPtr = sbdNodeList.forw; sbdPtr != &sbdNodeList;
          sbdPtr = nextSbdPtr) {
         nextSbdPtr = sbdPtr->forw;
+        if (sbdNodeDetachJob(sbdPtr, jpbw))
+            continue;
         if (sbdPtr->jData == jpbw) {
             chanClose_(sbdPtr->chanfd);
             offList((struct listEntry *) sbdPtr);
@@ -4302,7 +4332,8 @@ clean(time_t curTime)
 
             for (sbdPtr = sbdNodeList.forw; sbdPtr != &sbdNodeList;
                  sbdPtr = sbdPtr->forw) {
-                if (sbdPtr->jData != jPtr)
+                if (sbdPtr->jData != jPtr
+                    && sbdNodeBoxKillJob(sbdPtr, jPtr) == NULL)
                     continue;
                 found = TRUE;
                 break;
@@ -5541,19 +5572,99 @@ acumulateValue (double statusValue, double jobValue)
 
 }
 
+/* Return the box kill request of hPtr that has signals not sent yet, NULL
+ * if there is none. */
+static struct boxKill *
+boxKillFind(struct hData *hPtr)
+{
+    int i;
+
+    for (i = 0; i < numBoxKills; i++) {
+        if (boxKills[i].hPtr == hPtr && boxKills[i].numSigs > 0)
+            return (&boxKills[i]);
+    }
+
+    return (NULL);
+}
+
+/* Return the box kill request of hPtr, create it if there is none for
+ * this round. */
+static struct boxKill *
+boxKillGet(struct hData *hPtr)
+{
+    struct boxKill *newBoxKills;
+    int i;
+    int newMax;
+
+    for (i = 0; i < numBoxKills; i++) {
+        if (boxKills[i].hPtr == hPtr)
+            return (&boxKills[i]);
+    }
+
+    if (numBoxKills >= maxBoxKills) {
+        newMax = maxBoxKills + 16;
+        newBoxKills = (struct boxKill *) realloc(boxKills,
+                                                 newMax * sizeof(struct boxKill));
+        if (newBoxKills == NULL)
+            return (NULL);
+        boxKills = newBoxKills;
+        /* Clear the slots added by the growth */
+        memset(&boxKills[maxBoxKills], 0, 16 * sizeof(struct boxKill));
+        maxBoxKills = newMax;
+    }
+
+    /* The slot is cleared again when it is taken: resigJobs() resets
+     * numBoxKills at each round, so a slot may be reused by another host
+     * later. */
+    memset(&boxKills[numBoxKills], 0, sizeof(struct boxKill));
+    boxKills[numBoxKills].hPtr = hPtr;
+
+    return (&boxKills[numBoxKills++]);
+}
+
+/* Send the signals collected in the box kill requests of this round */
+static void
+boxKillsSend(void)
+{
+    int i;
+
+    for (i = 0; i < numBoxKills; i++) {
+        if (boxKills[i].numSigs > 0)
+            boxKillSend(&boxKills[i]);
+    }
+}
+
 int
 resigJobs(int *resignal)
 {
     static char          fname[] = "resigJobs()";
     static char          first = TRUE;
-    int                  sigcnt = 0;
-    int                  sVsigcnt;
-    int                  mxsigcnt = 5;
-    int                  list;
+    /* Signals sent (or tried) by this call; every loop of a round stops
+     * once it reaches maxSigsPerRound */
+    int                  sentSigCount = 0;
+    /* sentSigCount saved before resigJobs1(), to tell whether that call
+     * sent a signal */
+    int                  savedSigCount;
+    /* Max signals of a round: 5 box kill requests of maxBoxKillJobsPerHost
+     * signals each */
+    int                  maxSigsPerRound = 5;
+    /* Max requests to sbatchd of a round, a request is one connection */
+    int                  maxSbdReqsPerRound;
+    /* Requests to sbatchd started in this round: box kill requests plus
+     * signals sent on their own */
+    int                  boxKillReqCount;
+    /* Box kill request of the host of the job being processed, NULL when
+     * its signal is not sent in a box kill request */
+    struct boxKill      *hostBoxKill;
+    int                  list;          /* job list being scanned */
+    /* TRUE: this call stopped early, the pending events are left for the
+     * next round */
     int                  retVal = TRUE;
     struct hData         *hPtr;
-    struct jData         *jpbw;
-    struct jData         *next;
+    struct jData         *jpbw;         /* job being processed */
+    struct jData         *next;         /* jpbw->back, saved before processing */
+    /* Hosts that got a request to sbatchd in this round; they get at most
+     * one box kill request per round */
     static LS_BITSET_T   *processedHosts;
 
     if (logclass & (LC_TRACE | LC_SIGNAL)) {
@@ -5562,8 +5673,8 @@ resigJobs(int *resignal)
                    fname, eventPending);
     }
 
-    sigcnt = 0;
-    mxsigcnt = 5;
+    sentSigCount = 0;
+    maxSigsPerRound = 5;
 
     for (list = 0; list < NJLIST; list++) {
 
@@ -5580,9 +5691,9 @@ resigJobs(int *resignal)
 
             next = jpbw->back;
 
-            resigJobs1 (jpbw, &sigcnt);
+            resigJobs1 (jpbw, &sentSigCount, NULL);
 
-            if (sigcnt > 100)
+            if (sentSigCount > 100)
                 return retVal;
         }
     }
@@ -5599,19 +5710,30 @@ resigJobs(int *resignal)
         first = FALSE;
     }
 
-    sigcnt = 0;
+    sentSigCount = 0;
+    numBoxKills = 0;
+    boxKillReqCount = 0;
+    /* SIG_TERM_USER signals are sent to sbatchd in one box kill request
+     * per host, each request has at most maxBoxKillJobsPerHost signals.
+     * A request is one sbatchd connection, so that the number of
+     * requests of a round is also limited. */
+    maxSigsPerRound = (maxBoxKillJobsPerHost > INFINIT_INT / 5) ? INFINIT_INT
+                                               : 5 * maxBoxKillJobsPerHost;
+    maxSbdReqsPerRound = MAX(5, maxSbdConnections / 2);
+
     if (setClear(processedHosts) < 0) {
         ls_syslog(LOG_ERR, "%s: setClear() failed", fname);
         return retVal;
     }
 
-    for (list = 0; list <= NJLIST && sigcnt < mxsigcnt; list++) {
+    for (list = 0; list <= NJLIST && sentSigCount < maxSigsPerRound && boxKillReqCount < maxSbdReqsPerRound;
+         list++) {
         if (list != SJL && list != FJL && list != ZJL)
             continue;
         /* For all jobs in SJL, FJL and ZJL
          */
         for (jpbw = jDataList[list]->back;
-             jpbw != jDataList[list] && sigcnt < mxsigcnt;
+             jpbw != jDataList[list] && sentSigCount < maxSigsPerRound && boxKillReqCount < maxSbdReqsPerRound;
              jpbw = next) {
 
             INC_CNT(PROF_CNT_jobLoopresigJobs);
@@ -5636,23 +5758,50 @@ resigJobs(int *resignal)
             if (hPtr->flags & HOST_LOST_FOUND)
                 continue;
 
-            sVsigcnt = sigcnt;
-            if (resigJobs1 (jpbw, &sigcnt) < 0) {
+            /* Only SIG_TERM_USER signals are sent in a box kill request,
+             * any other signal is sent to sbatchd on its own. */
+            hostBoxKill = NULL;
+            if (jpbw->pendEvent.sig == SIG_TERM_USER) {
+                /* One box kill request per host and per round: a full
+                 * request is sent now; the host is processed in this
+                 * round and the job is handled in the next round. */
+                hostBoxKill = boxKillFind(hPtr);
+                if (hostBoxKill != NULL
+                    && hostBoxKill->numSigs >= maxBoxKillJobsPerHost) {
+                    boxKillSend(hostBoxKill);
+                    setAddElement(processedHosts, (void *)&hPtr->hostId);
+                    continue;
+                }
+
+                if (hostBoxKill == NULL && hPtr->boxKillRetryTime <= now) {
+                    hostBoxKill = boxKillGet(hPtr);
+                    if (hostBoxKill != NULL)
+                        boxKillReqCount++;
+                }
+            }
+
+            savedSigCount = sentSigCount;
+            if (resigJobs1 (jpbw, &sentSigCount, hostBoxKill) < 0) {
                 if (logclass & (LC_TRACE | LC_SIGNAL))
                     ls_syslog (LOG_DEBUG2, "\
-%s: Signaling job %s failed; sigcnt= %d host=%s",
+%s: Signaling job %s failed; sentSigCount= %d host=%s",
                                fname, lsb_jobid2str(jpbw->jobId),
-                               sigcnt, hPtr->host);
+                               sentSigCount, hPtr->host);
+                boxKillsSend();
                 return retVal;
             }
 
-            if (sigcnt > sVsigcnt)
+            if (hostBoxKill == NULL && sentSigCount > savedSigCount) {
+                boxKillReqCount++;
                 setAddElement(processedHosts, (void *)&hPtr->hostId);
+            }
         }
     }
 
+    boxKillsSend();
+
     for (hPtr = (struct hData *)hostList->back;
-         hPtr != (void *)hostList && sigcnt < mxsigcnt;
+         hPtr != (void *)hostList && sentSigCount < maxSigsPerRound;
          hPtr = hPtr->back) {
 
         INC_CNT(PROF_CNT_hostLoopresigJobs);
@@ -5670,15 +5819,15 @@ resigJobs(int *resignal)
         if (setIsMember(processedHosts, (void *)&hPtr->hostId))
             continue;
 
-        TIMEIT(1, sndJobMsgs (hPtr, &sigcnt), "sndJobMsgs");
+        TIMEIT(1, sndJobMsgs (hPtr, &sentSigCount), "sndJobMsgs");
     }
 
-    for (list = 0; list <= NJLIST && sigcnt < mxsigcnt; list++) {
+    for (list = 0; list <= NJLIST && sentSigCount < maxSigsPerRound; list++) {
 
         if (list != SJL && list != FJL && list != ZJL)
             continue;
         for (jpbw = jDataList[list]->back;
-             jpbw != jDataList[list] && sigcnt < mxsigcnt;
+             jpbw != jDataList[list] && sentSigCount < maxSigsPerRound;
              jpbw = next) {
 
             INC_CNT(PROF_CNT_nqsLoopresigJobs);
@@ -5690,7 +5839,7 @@ resigJobs(int *resignal)
     retVal = FALSE;
     *resignal = FALSE;
 
-    if (sigcnt < mxsigcnt) {
+    if (sentSigCount < maxSigsPerRound) {
         for (list = 0; list <= NJLIST; list++) {
             if (list != SJL && list != FJL && list != ZJL)
                 continue;
@@ -5714,7 +5863,7 @@ resigJobs(int *resignal)
                     || jpbw->pendEvent.notModified
                     || (bucket && bucket->forw != bucket)) {
                     if (logclass & (LC_SIGNAL))
-                        ls_syslog (LOG_DEBUG2, "%s: Job %s has pending event; sigcnt=%d", fname, lsb_jobid2str(jpbw->jobId), sigcnt);
+                        ls_syslog (LOG_DEBUG2, "%s: Job %s has pending event; sentSigCount=%d", fname, lsb_jobid2str(jpbw->jobId), sentSigCount);
                     return retVal;
                 }
             }
@@ -5730,7 +5879,7 @@ resigJobs(int *resignal)
 }
 
 static int
-resigJobs1 (struct jData *jpbw, int *sigcnt)
+resigJobs1 (struct jData *jpbw, int *sigcnt, struct boxKill *box)
 {
     static char fname[] = "resigJobs1";
     sbdReplyType reply;
@@ -5796,12 +5945,16 @@ resigJobs1 (struct jData *jpbw, int *sigcnt)
 
                 reply = ERR_NO_ERROR;
             } else {
-                reply = sigStartedJob (jpbw, jpbw->pendEvent.sig, 0, jpbw->pendEvent.role, 0);
+                reply = sigStartedJob (jpbw, jpbw->pendEvent.sig, 0,
+                                       jpbw->pendEvent.role, 0, box);
             }
         }
         (*sigcnt)++;
         if (reply == ERR_NO_ERROR || reply == ERR_NO_JOB) {
-            jpbw->pendEvent.sig = SIG_NULL;
+            /* A signal in a box kill request is cleared when the
+             * request is sent */
+            if (box == NULL)
+                jpbw->pendEvent.sig = SIG_NULL;
             if (!IS_PEND (jpbw->jStatus))
                 return 0;
         } else {
@@ -5822,7 +5975,7 @@ resigJobs1 (struct jData *jpbw, int *sigcnt)
         else {
             reply = sigStartedJob (jpbw, jpbw->pendEvent.sig1,
                                    jpbw->chkpntPeriod, jpbw->pendEvent.role,
-                                   jpbw->pendEvent.sig1Flags);
+                                   jpbw->pendEvent.sig1Flags, NULL);
         }
         (*sigcnt)++;
         if (reply == ERR_NO_ERROR || reply == ERR_NO_JOB) {
@@ -8806,7 +8959,8 @@ tryResume(void)
 
             for (sbdPtr = sbdNodeList.forw; sbdPtr != &sbdNodeList;
                  sbdPtr = sbdPtr->forw) {
-                if (sbdPtr->jData != jp)
+                if (sbdPtr->jData != jp
+                    && sbdNodeBoxKillJob(sbdPtr, jp) == NULL)
                     continue;
                 found = TRUE;
                 break;
@@ -8832,7 +8986,7 @@ tryResume(void)
             }
 
             if (returnCode == RESUME_JOB) {
-                sigStartedJob (jp, resumeSig, 0, jp->pendEvent.role, 0);
+                sigStartedJob (jp, resumeSig, 0, jp->pendEvent.role, 0, NULL);
                 jp->jFlags |= JFLAG_SEND_SIG;
                 jp->hPtr[0]->flags |= HOST_JOB_RESUME;
 
@@ -9894,7 +10048,7 @@ mbdRcvJobFile(int chfd, struct lenData *jf)
 }
 
 /*
- * Unpack batch job file data
+ * Unpack box job file data
  * Input: packed lenData (format: [file_count][file1_length][file1_data][file2_length][file2_data]...)
  * Output: unpacked file array and file count
  */
@@ -10214,6 +10368,8 @@ void closeSbdConnect4ZombieJob(struct jData *jData)
          sbdPtr != &sbdNodeList;
          sbdPtr = nextSbdPtr) {
         nextSbdPtr = sbdPtr->forw;
+        if (sbdNodeDetachJob(sbdPtr, jData))
+            continue;
         if (sbdPtr->jData == jData) {
             chanClose_(sbdPtr->chanfd);
             offList((struct listEntry *) sbdPtr);

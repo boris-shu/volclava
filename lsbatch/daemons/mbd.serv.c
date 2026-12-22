@@ -42,6 +42,7 @@ static void initSubmit(int *, struct submitReq *, struct submitMbdReply *);
 static int sendBack(int, struct submitReq *, struct submitMbdReply *, int);
 static int sendBackPack(int, int, int, struct submitMbdReply *, int, int, int);
 static void addPendSigEvent(struct sbdNode *sbdPtr);
+static void addPendSigEvent1(struct jData *jData, int sigVal, int sigFlags);
 static void freeJobHead (struct jobInfoHead *);
 static void freeJobInfoReply (struct jobInfoReply *);
 static void freeShareResourceInfoReply (struct  lsbShareResourceInfoReply *);
@@ -3188,20 +3189,171 @@ Leave:
 static void
 addPendSigEvent(struct sbdNode *sbdPtr)
 {
-    struct jData *jData = sbdPtr->jData;
+    addPendSigEvent1(sbdPtr->jData, sbdPtr->sigVal, sbdPtr->sigFlags);
+}
 
-    if ((sbdPtr->sigVal == SIG_CHKPNT) || (sbdPtr->sigVal == SIG_CHKPNT_COPY)) {
+static void
+addPendSigEvent1(struct jData *jData, int sigVal, int sigFlags)
+{
+    if ((sigVal == SIG_CHKPNT) || (sigVal == SIG_CHKPNT_COPY)) {
 
         if (jData->pendEvent.sig1 == SIG_NULL) {
-            jData->pendEvent.sig1 = sbdPtr->sigVal;
-            jData->pendEvent.sig1Flags = sbdPtr->sigFlags;
+            jData->pendEvent.sig1 = sigVal;
+            jData->pendEvent.sig1Flags = sigFlags;
         }
     } else {
         if (jData->pendEvent.sig == SIG_NULL)
-            jData->pendEvent.sig = sbdPtr->sigVal;
+            jData->pendEvent.sig = sigVal;
     }
 
     eventPending = TRUE;
+
+}
+
+/* The reply of a MBD_BOX_KILL request is missing or cannot be used: put
+ * the SIG_TERM_USER signals back to the pending events of the jobs. The
+ * host gets one request per job for a while, an sbatchd that does not
+ * know MBD_BOX_KILL drops the request without replying. */
+static void
+retryBoxKillJobs(struct sbdNode *sbdPtr)
+{
+    struct jData *jData;
+    int i;
+
+    sbdPtr->hData->boxKillRetryTime = now + DEF_BOX_KILL_RETRY_INTVL;
+
+    for (i = 0; i < sbdPtr->numJobs; i++) {
+        jData = sbdPtr->jobs[i].jData;
+
+        if (jData == NULL)     /* the job was removed meanwhile */
+            continue;
+
+        if (IS_FINISH(jData->jStatus))
+            continue;
+
+        if (IS_PEND (jData->jStatus)) {
+            sigPFjob (jData, sbdPtr->jobs[i].sigVal, 0,
+                      jData->pendEvent.role, now);
+            continue;
+        }
+
+        addPendSigEvent1(jData, sbdPtr->jobs[i].sigVal,
+                         sbdPtr->jobs[i].sigFlags);
+    }
+}
+
+/* Reply of a MBD_BOX_KILL request: one result per job of the request,
+ * handled the same way as the reply of a MBD_SIG_JOB request. */
+void
+doBoxKillReply(struct sbdNode *sbdPtr, int exception)
+{
+    static char fname[] = "doBoxKillReply";
+    struct LSFHeader replyHdr;
+    XDR xdrs;
+    struct Buffer *buf;
+    struct boxKillReqReply boxReply;
+    struct boxKillJobResult *sigReply;
+    struct boxKillJobCtx *sigJob;
+    struct jData *jData;
+    sbdReplyType reply;
+    int i;
+
+    memset(&boxReply, 0, sizeof(struct boxKillReqReply));
+
+    if (logclass & LC_COMM)
+        ls_syslog(LOG_DEBUG, "%s: Entering ...", fname);
+
+    if (exception == TRUE || chanRecv_(sbdPtr->chanfd, &buf) < 0) {
+        ls_syslog(LOG_ERR, "%s: Failed to get the reply of %d signals from host <%s>",
+                  fname, sbdPtr->numJobs, sbdPtr->hData->host);
+        retryBoxKillJobs(sbdPtr);
+        return;
+    }
+
+    xdrmem_create(&xdrs, buf->data, buf->len, XDR_DECODE);
+
+    if (!xdr_LSFHeader(&xdrs, &replyHdr)) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_LSFHeader");
+        goto Fail;
+    }
+
+#ifdef INTER_DAEMON_AUTH
+    if (authSbdRequest(sbdPtr, &xdrs, &replyHdr, NULL) != LSBE_NO_ERROR) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "authSbdRequest");
+        goto Fail;
+    }
+#endif
+
+    if (replyHdr.opCode != ERR_NO_ERROR) {
+        ls_syslog(LOG_ERR, "%s: Illegal reply code <%d> from host <%s> for %d signals",
+                  fname, replyHdr.opCode, sbdPtr->hData->host,
+                  sbdPtr->numJobs);
+        goto Fail;
+    }
+
+    if (!xdr_boxKillReqReply(&xdrs, &boxReply, &replyHdr)
+        || boxReply.numReplies != sbdPtr->numJobs) {
+        ls_syslog(LOG_ERR, I18N_FUNC_FAIL, fname, "xdr_boxKillReqReply");
+        goto Fail;
+    }
+
+    for (i = 0; i < sbdPtr->numJobs; i++) {
+        sigJob = &sbdPtr->jobs[i];
+        sigReply = &boxReply.replies[i];
+        jData = sigJob->jData;
+
+        if (jData == NULL)     /* the job was removed meanwhile */
+            continue;
+
+        if (IS_FINISH(jData->jStatus)) {
+            continue;
+        } else if (IS_PEND (jData->jStatus)) {
+            sigPFjob (jData, sigJob->sigVal, 0, jData->pendEvent.role, now);
+            continue;
+        }
+
+        reply = sigReply->sbdReply;
+
+        if (logclass & LC_SIGNAL)
+            ls_syslog(LOG_DEBUG, "%s: Job <%s> sigVal %d got reply code=%d",
+                      fname, lsb_jobid2str(jData->jobId),
+                      sigJob->sigVal, reply);
+
+        signalReplyCode(reply, jData, sigJob->sigVal, sigJob->sigFlags,
+                        sigJob->role);
+
+        switch (reply) {
+            case ERR_NO_ERROR:
+                if (jData->jobId != sigReply->jobReply.jobId) {
+                    ls_syslog(LOG_ERR, _i18n_msg_get(ls_catd , NL_SETN, 7908,
+                                                     "%s: Got bad jobId <%s> for job <%s>"),  /* catgets 7908 */
+                              fname, lsb_jobid2str(sigReply->jobReply.jobId),
+                              lsb_jobid2str(jData->jobId));
+                    addPendSigEvent1(jData, sigJob->sigVal, sigJob->sigFlags);
+                } else {
+                    jobStatusSignal(reply, jData, sigJob->sigVal,
+                                    sigJob->sigFlags, &sigReply->jobReply);
+                }
+                break;
+
+            case ERR_NO_JOB:
+                if (getJobData (jData->jobId) != NULL)
+                    addPendSigEvent1(jData, sigJob->sigVal, sigJob->sigFlags);
+                break;
+
+            default:
+                addPendSigEvent1(jData, sigJob->sigVal, sigJob->sigFlags);
+        }
+    }
+    goto Leave;
+
+Fail:
+    retryBoxKillJobs(sbdPtr);
+
+Leave:
+    xdr_destroy(&xdrs);
+    chanFreeBuf_(buf);
+    FREEUP(boxReply.replies);
 
 }
 
