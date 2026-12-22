@@ -28,6 +28,7 @@
 #include "../../lsf/lib/lib.hdr.h"
 #include "../../lsf/lib/lproto.h"
 #include "../lib/lsb.sig.h"
+#include "../../lsf/intlib/outwire.h"
 
 #define BATCH_MASTER_PORT   40000
 #define ALL_HOSTS      "all"                
@@ -75,6 +76,7 @@ typedef enum {
     BATCH_SHOWCONF       = 42,
     BATCH_RSRC_LIMIT_INFO  = 43,
     BATCH_JOB_BOX_KILL     = 44,
+    BATCH_OUTPUT         = 45, /* 45 used a string request and mask reply. */
     BATCH_SET_JOB_ATTR   = 90,
     READY_FOR_OP         = 1023,
     PREPARE_FOR_OP       = 1024,
@@ -82,6 +84,13 @@ typedef enum {
     QMBD_CTRL            = 2001,  /* Internal qmbd control event. */
     QMBD_SUBMIT          = 2002   /* Internal qmbd submit replay event. */
 } mbdReqType;
+
+/* BATCH_OUTPUT uses reserved as its object discriminator. */
+#define OUTPUT_JOB   1
+#define OUTPUT_HOST  2
+#define OUTPUT_QUEUE 3
+#define IS_JOB_OUTPUT(h) ((h)->opCode == BATCH_OUTPUT && \
+    (h)->reserved == OUTPUT_JOB)
 
 #define SUB_RLIMIT_UNIT_IS_KB 0x80000000
 
@@ -205,6 +214,11 @@ struct modifyReq {
     struct submitReq submitReq;
 };
 
+struct jobOutputHead {
+    struct jobInfoHead *info;
+    struct output_schema schema;
+};
+
 struct jobInfoReq {
     int    options;
     char   *userName;      
@@ -212,6 +226,7 @@ struct jobInfoReq {
     char   *jobName;
     char   *queue;
     char   *host;          
+    struct output_schema schema;
 };
 
 struct jobInfoReply {
@@ -264,6 +279,7 @@ struct infoReq {
     int numNames;
     char **names;
     char  *resReq;
+    struct output_schema schema;
 };
 
 
@@ -274,6 +290,7 @@ struct userInfoReply {
 };
 
 struct queueInfoReply {
+    struct output_schema schema;
     int    badQueue;
     int    numQueues;
     int    nIdx; 
@@ -281,6 +298,7 @@ struct queueInfoReply {
 };
 
 struct hostDataReply {
+    struct output_schema schema;
     int  badHost;
     int  numHosts;
     int  nIdx; 
