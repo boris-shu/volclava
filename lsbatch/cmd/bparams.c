@@ -291,6 +291,10 @@ printLong (struct parameterInfo *reply)
 
     printf("%s:\n", I18N(2463, "Maximum number of jobs mbatchd terminates on one host in one request to sbatchd"));
     printf("    %s = %d\n\n", "MAX_BOX_KILL_JOBS_PER_HOST", reply->maxBoxKillJobsPerHost);
+    if (reply->minSwitchPeriod > 0 && reply->minSwitchPeriod != INFINIT_INT) {
+        printf("%s:\n", "The minimum time in seconds between two event log switches");
+        printf("    %s = %d (seconds)\n\n", "MIN_SWITCH_PERIOD", reply->minSwitchPeriod);
+    }
 } 
 
 
