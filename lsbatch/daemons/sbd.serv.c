@@ -701,8 +701,8 @@ sigOneJob(struct jobSig *jobSig, struct jobReply *jobReply)
         goto Reply;
     }
 
-    if (isSigTerm(sigValue) == TRUE) {
-        jp->termCode = getTermCode(sigValue, jobSig->role);
+    if ((isSigTerm(sigValue) == TRUE) && (jp->termCode == TERM_NULL)) {
+        jp->termCode = getTermCode(sigValue, jobSig.role);
     }
 
     if (!JOB_STARTED(jp)) {
