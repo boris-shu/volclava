@@ -702,7 +702,7 @@ sigOneJob(struct jobSig *jobSig, struct jobReply *jobReply)
     }
 
     if ((isSigTerm(sigValue) == TRUE) && (jp->termCode == TERM_NULL)) {
-        jp->termCode = getTermCode(sigValue, jobSig.role);
+        jp->termCode = getTermCode(sigValue, jobSig->role);
     }
 
     if (!JOB_STARTED(jp)) {

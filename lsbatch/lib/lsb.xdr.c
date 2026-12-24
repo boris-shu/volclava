@@ -860,6 +860,11 @@ xdr_parameterInfo (XDR *xdrs, struct parameterInfo *paramInfo,
     if (!xdr_int(xdrs, &paramInfo->maxBoxKillJobsPerHost)) {
         if (xdrs->x_op == XDR_DECODE) {
             paramInfo->maxBoxKillJobsPerHost = INFINIT_INT;
+            return (TRUE);
+        }
+        return (FALSE);
+    }
+
     /* Trailing field: an older mbatchd ends the reply here, so a missing
      * value on decode only means the sender does not have it. */
     if (!xdr_int(xdrs, &paramInfo->minSwitchPeriod)) {
